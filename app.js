@@ -1913,6 +1913,8 @@ app.post('/quotations/:id/delete', async (req, res) => {
   }
 });
 
+app.use('/resources', require('./routes/resources')(db));
+
 app.listen(port, host, () => {
   console.log(`Server running at http://${host}:${port}`);
 });

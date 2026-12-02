@@ -1,0 +1,66 @@
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+  <div><h1>Resource Master</h1><p class="mb-0">Contractor: Demo Contractor</p></div>
+  <a href="/resources/new" class="btn btn-primary">+ Add New Resources</a>
+</div>
+{{#if saved}}<div class="alert alert-success" role="status">Resource saved successfully.</div>{{/if}}
+{{#if updated}}<div class="alert alert-success" role="status">Resource updated successfully.</div>{{/if}}
+{{#if deactivated}}<div class="alert alert-success" role="status">Resource deactivated successfully.</div>{{/if}}
+{{#if reactivated}}<div class="alert alert-success" role="status">Resource reactivated successfully.</div>{{/if}}
+{{#if actionError}}<div class="alert alert-warning" role="alert">Resource not found or its classification is inactive.</div>{{/if}}
+<div class="row g-3 mb-4">
+  {{#each summary}}
+    <div class="col-md-4"><div class="card h-100"><div class="card-body">
+      <div class="text-muted">{{category_name}}</div><div class="fs-3 fw-semibold">{{total}}</div><small>Active resources</small>
+    </div></div></div>
+  {{/each}}
+</div>
+<form action="/resources" method="GET" class="row g-2 mb-3 align-items-end">
+  <div class="col-lg-4"><label for="search" class="form-label">Search resources</label>
+    <input id="search" class="form-control" name="q" value="{{q}}" maxlength="500" placeholder="Resource name or source ID"></div>
+  <div class="col-lg-3"><label for="category" class="form-label">Category</label>
+    <select id="category" name="category" class="form-select"><option value="">All categories</option>
+    {{#each categories}}<option value="{{category_id}}" {{#if selected}}selected{{/if}}>{{category_name}}</option>{{/each}}</select></div>
+  <div class="col-lg-3"><label for="classification" class="form-label">Classification</label>
+    <select id="classification" name="classification" class="form-select"><option value="">All classifications</option>
+    {{#each classifications}}<option value="{{classification_id}}" data-category="{{category_id}}" {{#if selected}}selected{{/if}}>{{classification_name}}</option>{{/each}}</select></div>
+  <div class="col-lg-2"><label for="status" class="form-label">Status</label>
+    <select id="status" name="status" class="form-select">{{#each statuses}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}</select></div>
+  <div class="col-12 d-flex gap-2"><button class="btn btn-primary" type="submit">Search / Filter</button><a class="btn btn-outline-secondary" href="/resources">Reset</a></div>
+</form>
+<div class="table-responsive">
+  <table class="table table-bordered table-striped align-middle">
+    <thead><tr><th scope="col">ID</th><th scope="col">Category</th><th scope="col">Classification</th><th scope="col">Resource Name</th><th scope="col">Unit</th><th scope="col">Source ID</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
+    <tbody>{{#each resources}}<tr><td>{{resource_id}}</td><td>{{category_name}}</td><td>{{classification_name}}</td><td>{{resource_name}}</td><td>{{unit_code}}</td><td>{{#if source_material_id}}{{source_material_id}}{{else}}<span class="text-muted">Manual</span>{{/if}}</td><td>{{#if active}}<span class="badge bg-success">Active</span>{{else}}<span class="badge bg-secondary">Inactive</span>{{/if}}</td>
+      <td><div class="d-flex gap-2 flex-wrap">
+        <a href="/resources/{{resource_id}}/edit" class="btn btn-sm btn-outline-warning">Update</a>
+        {{#if resource_active}}
+        <form method="POST" action="/resources/{{resource_id}}/deactivate" class="m-0" onsubmit="return confirm('Deactivate this resource? Existing records will be retained.');"><button class="btn btn-sm btn-outline-danger" type="submit">Deactivate</button></form>
+        {{else}}
+          {{#if classification_active}}<form method="POST" action="/resources/{{resource_id}}/activate" class="m-0"><button class="btn btn-sm btn-outline-success" type="submit">Reactivate</button></form>{{else}}<small class="text-muted">Classification inactive</small>{{/if}}
+        {{/if}}
+      </div></td></tr>
+    {{else}}<tr><td colspan="8" class="text-center text-muted">No resources found.</td></tr>{{/each}}</tbody>
+  </table>
+</div>
+<div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+  <span>Showing {{first}}–{{last}} of {{total}} resources</span>
+  <div class="d-flex align-items-center gap-2">
+    {{#if previousUrl}}<a class="btn btn-outline-secondary btn-sm" href="{{previousUrl}}">Previous</a>{{else}}<button class="btn btn-outline-secondary btn-sm" disabled>Previous</button>{{/if}}
+    <span>Page {{page}} of {{totalPages}}</span>
+    {{#if nextUrl}}<a class="btn btn-outline-secondary btn-sm" href="{{nextUrl}}">Next</a>{{else}}<button class="btn btn-outline-secondary btn-sm" disabled>Next</button>{{/if}}
+  </div>
+</div>
+<script>
+(() => {
+  const category = document.getElementById('category');
+  const classification = document.getElementById('classification');
+  function filter() {
+    for (const opt of classification.options) {
+      const hidden = !!opt.value && !!category.value && opt.dataset.category !== category.value;
+      opt.hidden = hidden; opt.disabled = hidden;
+      if (hidden && opt.selected) classification.value = '';
+    }
+  }
+  category.addEventListener('change', filter); filter();
+})();
+</script>
