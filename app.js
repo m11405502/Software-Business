@@ -8,6 +8,46 @@ app.engine('handlebars', engine());
 app.set('view engine', 'handlebars');
 const host = '127.0.0.1';
 const port = 3001;
+const supplierCompanyId = 1;
+
+const supplierIds = value => {
+  const values = value === undefined ? [] :
+    Array.isArray(value) ? value : [value];
+
+  if (values.some(item =>
+    typeof item !== 'string' ||
+    !/^[1-9]\d*$/.test(item) ||
+    !Number.isSafeInteger(Number(item))
+  )) {
+    return null;
+  }
+
+  return [...new Set(values.map(Number))];
+};
+
+const groupSupplierClassifications = (
+  categories,
+  classifications,
+  selectedCategoryIds = new Set()
+) => {
+  const grouped = new Map();
+
+  for (const classification of classifications) {
+    const categoryId = String(classification.category_id);
+    if (!grouped.has(categoryId)) grouped.set(categoryId, []);
+    grouped.get(categoryId).push({
+      ...classification,
+      selected: Boolean(Number(classification.assigned)),
+      inactive: Number(classification.is_active) !== 1
+    });
+  }
+
+  return categories.map(category => ({
+    ...category,
+    selected: selectedCategoryIds.has(String(category.category_id)),
+    classifications: grouped.get(String(category.category_id)) || []
+  }));
+};
 
 app.get('/', (req, res) => {
   res.send('Software Business - Express is running.');
@@ -46,7 +86,7 @@ app.get('/suppliers', async (req, res) => {
        ORDER BY p.provider_name,
                 p.provider_id,
                 rc.category_name`,
-      [1]
+      [supplierCompanyId]
     );
 
     const providerMap = new Map();
@@ -95,7 +135,21 @@ app.get('/suppliers/new', async (req, res) => {
        ORDER BY category_id`
     );
 
-    res.render('supplier-new', { categories });
+    const [classifications] = await db.execute(
+      `SELECT classification_id, category_id, classification_name,
+              is_active, 0 AS assigned
+       FROM resource_classifications
+       WHERE company_id = ? AND is_active = 1
+       ORDER BY category_id, classification_name`,
+      [supplierCompanyId]
+    );
+
+    res.render('supplier-new', {
+      categories: groupSupplierClassifications(
+        categories,
+        classifications
+      )
+    });
   } catch (error) {
     console.error('Add Supplier form error:', error.code);
     res.status(500).send('Could not load Add Supplier form.');
@@ -117,9 +171,8 @@ app.post('/suppliers', async (req, res) => {
   const companyEmail = clean(req.body.contact_email);
   const companyPhone = clean(req.body.contact_phone);
 
-  const categoryIds = [
-    ...new Set(toArray(req.body.category_ids).map(Number))
-  ];
+  const categoryIds = supplierIds(req.body.category_ids);
+  const classificationIds = supplierIds(req.body.classification_ids);
 
   const names = toArray(req.body.contact_name);
   const positions = toArray(req.body.position_title);
@@ -133,8 +186,8 @@ app.post('/suppliers', async (req, res) => {
     !providerName || providerName.length > 255 ||
     city.length > 100 || address.length > 500 ||
     companyEmail.length > 255 || companyPhone.length > 100 ||
-    categoryIds.length === 0 ||
-    categoryIds.some(id => !Number.isSafeInteger(id) || id < 1) ||
+    categoryIds === null || categoryIds.length === 0 ||
+    classificationIds === null ||
     names.length === 0 || names.length > 30 ||
     !Number.isInteger(primaryIndex) ||
     primaryIndex < 0 || primaryIndex >= names.length
@@ -178,13 +231,33 @@ app.post('/suppliers', async (req, res) => {
       return res.status(400).send('Invalid supplier category.');
     }
 
+    let classifications = [];
+    if (classificationIds.length) {
+      const classificationPlaceholders =
+        classificationIds.map(() => '?').join(',');
+      const categoryPlaceholders = categoryIds.map(() => '?').join(',');
+      [classifications] = await connection.execute(
+        `SELECT classification_id, category_id
+         FROM resource_classifications
+         WHERE classification_id IN (${classificationPlaceholders})
+           AND category_id IN (${categoryPlaceholders})
+           AND company_id = ? AND is_active = 1`,
+        [...classificationIds, ...categoryIds, supplierCompanyId]
+      );
+
+      if (classifications.length !== classificationIds.length) {
+        await connection.rollback();
+        return res.status(400).send('Invalid supplier classification.');
+      }
+    }
+
     // Create supplier for the local demo contractor.
     const [result] = await connection.execute(
       `INSERT INTO providers
        (company_id, provider_name, city_or_county,
         address, contact_email, contact_phone)
        VALUES (?, ?, ?, ?, ?, ?)`,
-      [1, providerName, city || null, address || null,
+      [supplierCompanyId, providerName, city || null, address || null,
        companyEmail || null, companyPhone || null]
     );
 
@@ -196,6 +269,20 @@ app.post('/suppliers', async (req, res) => {
         `INSERT INTO provider_categories
          (provider_id, category_id) VALUES (?, ?)`,
         [providerId, categoryId]
+      );
+    }
+
+    for (const classification of classifications) {
+      await connection.execute(
+        `INSERT INTO provider_classifications
+         (provider_id, classification_id, company_id, category_id)
+         VALUES (?, ?, ?, ?)`,
+        [
+          providerId,
+          classification.classification_id,
+          supplierCompanyId,
+          classification.category_id
+        ]
       );
     }
 
@@ -244,7 +331,7 @@ app.get('/suppliers/:id', async (req, res) => {
               address, contact_email, contact_phone
        FROM providers
        WHERE provider_id = ? AND company_id = ?`,
-      [providerId, 1]
+      [providerId, supplierCompanyId]
     );
 
     if (providers.length === 0) {
@@ -261,6 +348,36 @@ app.get('/suppliers/:id', async (req, res) => {
       [providerId]
     );
 
+    const [classificationRows] = await db.execute(
+      `SELECT rc.category_id, rc.category_name,
+              c.classification_id, c.classification_name, c.is_active
+       FROM provider_classifications pc
+       JOIN resource_classifications c
+         ON c.classification_id = pc.classification_id
+        AND c.company_id = pc.company_id
+        AND c.category_id = pc.category_id
+       JOIN resource_categories rc
+         ON rc.category_id = pc.category_id
+       WHERE pc.provider_id = ? AND pc.company_id = ?
+       ORDER BY rc.category_name, c.classification_name`,
+      [providerId, supplierCompanyId]
+    );
+
+    const suppliedResourceMap = new Map();
+    for (const row of classificationRows) {
+      const key = String(row.category_id);
+      if (!suppliedResourceMap.has(key)) {
+        suppliedResourceMap.set(key, {
+          category_name: row.category_name,
+          classifications: []
+        });
+      }
+      suppliedResourceMap.get(key).classifications.push({
+        ...row,
+        inactive: Number(row.is_active) !== 1
+      });
+    }
+
     const [contacts] = await db.execute(
       `SELECT contact_name, position_title,
               contact_phone, contact_email,
@@ -274,6 +391,7 @@ app.get('/suppliers/:id', async (req, res) => {
     res.render('supplier-detail', {
       provider: { ...providers[0] },
       categories: categories.map(row => ({ ...row })),
+      suppliedResources: Array.from(suppliedResourceMap.values()),
       contacts: contacts.map(row => ({ ...row }))
     });
 
@@ -296,7 +414,7 @@ app.get('/suppliers/:id/edit', async (req, res) => {
               address, contact_email, contact_phone
        FROM providers
        WHERE provider_id = ? AND company_id = ?`,
-      [providerId, 1]
+      [providerId, supplierCompanyId]
     );
 
     if (providers.length === 0) {
@@ -310,13 +428,29 @@ app.get('/suppliers/:id/edit', async (req, res) => {
     );
 
     const selectedIds = new Set(
-      selectedCategories.map(row => row.category_id)
+      selectedCategories.map(row => String(row.category_id))
     );
 
     const [categories] = await db.execute(
       `SELECT category_id, category_name
        FROM resource_categories
        ORDER BY category_id`
+    );
+
+    const [classifications] = await db.execute(
+      `SELECT c.classification_id, c.category_id,
+              c.classification_name, c.is_active,
+              (pc.classification_id IS NOT NULL) AS assigned
+       FROM resource_classifications c
+       LEFT JOIN provider_classifications pc
+         ON pc.classification_id = c.classification_id
+        AND pc.company_id = c.company_id
+        AND pc.category_id = c.category_id
+        AND pc.provider_id = ?
+       WHERE c.company_id = ?
+         AND (c.is_active = 1 OR pc.classification_id IS NOT NULL)
+       ORDER BY c.category_id, c.classification_name`,
+      [providerId, supplierCompanyId]
     );
 
     const [contacts] = await db.execute(
@@ -330,23 +464,24 @@ app.get('/suppliers/:id/edit', async (req, res) => {
 
     res.render('supplier-edit', {
       provider: { ...providers[0] },
-      categories: categories.map(category => ({
-        ...category,
-        selected: selectedIds.has(category.category_id)
-      })),
+      categories: groupSupplierClassifications(
+        categories,
+        classifications,
+        selectedIds
+      ),
       contacts: contacts.map(contact => ({ ...contact }))
     });
 
   } catch (error) {
-    console.error('Edit Supplier error:', error.code || error.message);
-    res.status(500).send('Could not load Edit Supplier form.');
+    console.error('Update Supplier form error:', error.code || error.message);
+    res.status(500).send('Could not load Update Supplier form.');
   }
 });
 
 
 app.post('/suppliers/:id/update', async (req, res) => {
   const providerId = Number(req.params.id);
-  const companyId = 1; // Local demo contractor only
+  const companyId = supplierCompanyId;
 
   const toArray = value =>
     value === undefined ? [] :
@@ -365,9 +500,8 @@ app.post('/suppliers/:id/update', async (req, res) => {
   const email = clean(req.body.contact_email);
   const phone = clean(req.body.contact_phone);
 
-  const categoryIds = [...new Set(
-    toArray(req.body.category_ids).map(Number)
-  )];
+  const categoryIds = supplierIds(req.body.category_ids);
+  const classificationIds = supplierIds(req.body.classification_ids);
 
   const ids = toArray(req.body.contact_id);
   const names = toArray(req.body.contact_name);
@@ -382,8 +516,8 @@ app.post('/suppliers/:id/update', async (req, res) => {
     !name || name.length > 255 ||
     city.length > 100 || address.length > 500 ||
     email.length > 255 || phone.length > 100 ||
-    categoryIds.length === 0 ||
-    categoryIds.some(id => !Number.isSafeInteger(id) || id < 1)
+    categoryIds === null || categoryIds.length === 0 ||
+    classificationIds === null
   ) {
     return res.status(400).send('Invalid supplier information.');
   }
@@ -460,6 +594,37 @@ app.post('/suppliers/:id/update', async (req, res) => {
       return res.status(400).send('Invalid supplier category.');
     }
 
+    let classifications = [];
+    if (classificationIds.length) {
+      const classificationPlaceholders =
+        classificationIds.map(() => '?').join(',');
+      const categoryPlaceholders = categoryIds.map(() => '?').join(',');
+      [classifications] = await connection.execute(
+        `SELECT c.classification_id, c.category_id
+         FROM resource_classifications c
+         LEFT JOIN provider_classifications pc
+           ON pc.classification_id = c.classification_id
+          AND pc.company_id = c.company_id
+          AND pc.category_id = c.category_id
+          AND pc.provider_id = ?
+         WHERE c.classification_id IN (${classificationPlaceholders})
+           AND c.category_id IN (${categoryPlaceholders})
+           AND c.company_id = ?
+           AND (c.is_active = 1 OR pc.classification_id IS NOT NULL)`,
+        [
+          providerId,
+          ...classificationIds,
+          ...categoryIds,
+          companyId
+        ]
+      );
+
+      if (classifications.length !== classificationIds.length) {
+        await connection.rollback();
+        return res.status(400).send('Invalid supplier classification.');
+      }
+    }
+
     // Verify submitted contact IDs belong to this supplier.
     const [existingContacts] = await connection.execute(
       `SELECT contact_id FROM provider_contacts
@@ -496,6 +661,12 @@ app.post('/suppliers/:id/update', async (req, res) => {
       ]
     );
 
+    // Classification links must be removed before their category links.
+    await connection.execute(
+      `DELETE FROM provider_classifications WHERE provider_id = ?`,
+      [providerId]
+    );
+
     // Replace category associations.
     await connection.execute(
       `DELETE FROM provider_categories WHERE provider_id = ?`,
@@ -507,6 +678,20 @@ app.post('/suppliers/:id/update', async (req, res) => {
         `INSERT INTO provider_categories
          (provider_id, category_id) VALUES (?, ?)`,
         [providerId, categoryId]
+      );
+    }
+
+    for (const classification of classifications) {
+      await connection.execute(
+        `INSERT INTO provider_classifications
+         (provider_id, classification_id, company_id, category_id)
+         VALUES (?, ?, ?, ?)`,
+        [
+          providerId,
+          classification.classification_id,
+          companyId,
+          classification.category_id
+        ]
       );
     }
 
@@ -564,7 +749,7 @@ app.post('/suppliers/:id/update', async (req, res) => {
 
 app.post('/suppliers/:id/delete', async (req, res) => {
   const providerId = Number(req.params.id);
-  const companyId = 1; // Local demo contractor only
+  const companyId = supplierCompanyId;
 
   if (!Number.isSafeInteger(providerId) || providerId < 1) {
     return res.status(400).send('Invalid supplier ID.');
@@ -589,6 +774,13 @@ app.post('/suppliers/:id/delete', async (req, res) => {
       await connection.rollback();
       return res.status(404).send('Supplier not found.');
     }
+
+    // Remove supplier classifications before category links (RESTRICT FKs).
+    await connection.execute(
+      `DELETE FROM provider_classifications
+       WHERE provider_id = ? AND company_id = ?`,
+      [providerId, companyId]
+    );
 
     // Remove related contact persons.
     await connection.execute(

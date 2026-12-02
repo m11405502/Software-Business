@@ -1,5 +1,5 @@
 
-<h1>Edit Supplier</h1>
+<h1>Update Supplier</h1>
 <p class="text-muted">
   Update supplier information for Demo Contractor.
 </p>
@@ -33,7 +33,46 @@
         {{category_name}}
       </label>
     </div>
+    <div class="supplier-classifications border rounded p-3 mt-2 mb-3"
+         data-category-group="{{category_id}}"
+         {{#unless selected}}hidden{{/unless}}>
+      <p class="form-label mb-2">
+        Classifications for {{category_name}}
+      </p>
+      {{#if classifications}}
+      <div class="classification-options border rounded p-2"
+           role="group"
+           aria-label="Classifications for {{category_name}}"
+           style="max-height: 220px; overflow-y: auto;">
+        {{#each classifications}}
+        <div class="form-check">
+          <input class="form-check-input"
+                 type="checkbox"
+                 name="classification_ids"
+                 value="{{classification_id}}"
+                 id="classification-{{classification_id}}"
+                 {{#if selected}}checked{{/if}}>
+          <label class="form-check-label"
+                 for="classification-{{classification_id}}">
+            {{classification_name}}{{#if inactive}} (Inactive - already assigned){{/if}}
+          </label>
+        </div>
+        {{/each}}
+      </div>
+      <small class="text-muted">
+        Select any classifications that apply. Inactive existing assignments
+        remain checked unless removed.
+      </small>
+      {{else}}
+      <p class="text-muted mb-0">
+        No active classifications are available for this category.
+      </p>
+      {{/if}}
+    </div>
     {{/each}}
+    <small class="text-muted">
+      Deselecting a category clears its classification selections.
+    </small>
   </div>
 
   <div class="mb-3">
@@ -99,7 +138,7 @@
 
   <h4>2. Contact Persons</h4>
   <p class="text-muted">
-    Edit existing contacts or add new contact persons.
+    Update existing contacts or add new contact persons.
   </p>
 
   <div id="contacts">
@@ -179,7 +218,7 @@
   </a>
 
   <button type="submit" class="btn btn-primary">
-    Save Changes
+    Update Supplier
   </button>
 </form>
 
@@ -280,4 +319,32 @@
   } else {
     updateContacts();
   }
+</script>
+
+<script>
+  const categoryChoices =
+    document.querySelectorAll('input[name="category_ids"]');
+
+  function updateClassificationGroup(category, clear) {
+    const group = document.querySelector(
+      `[data-category-group="${category.value}"]`
+    );
+    if (!group) return;
+
+    group.hidden = !category.checked;
+    if (clear && !category.checked) {
+      group.querySelectorAll(
+        'input[name="classification_ids"]'
+      ).forEach(classification => {
+        classification.checked = false;
+      });
+    }
+  }
+
+  categoryChoices.forEach(category => {
+    category.addEventListener('change', () => {
+      updateClassificationGroup(category, true);
+    });
+    updateClassificationGroup(category, false);
+  });
 </script>
