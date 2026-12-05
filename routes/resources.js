@@ -25,12 +25,15 @@ module.exports = function resourceRoutes(db) {
     return rows.map(row => ({ ...row, selected: String(row[key]) === String(selected) }));
   }
 
-  async function renderNew(res, values = {}, error = '', status = 200) {
+  async function renderNew(
+    res, values = {}, error = '', status = 200, quickAdd = false
+  ) {
     const data = await options();
     return res.status(status).render('resource-new', {
       categories: marked(data.categories, 'category_id', values.category_id),
       classifications: marked(data.classifications, 'classification_id', values.classification_id),
-      units: marked(data.units, 'unit_id', values.unit_id), values, error
+      units: marked(data.units, 'unit_id', values.unit_id),
+      values, error, quickAdd
     });
   }
 
@@ -95,23 +98,79 @@ module.exports = function resourceRoutes(db) {
   });
 
   router.get('/new', async (req, res) => {
-    try { await renderNew(res); }
-    catch (error) { console.error('Resource form error:', error.code || error.name); res.status(500).send('Could not load resource form.'); }
+    const quickAdd = req.query.quick_add === '1';
+    try {
+      if (!quickAdd) return await renderNew(res);
+
+      const categoryId = positiveId(req.query.category_id);
+      const classificationId = positiveId(req.query.classification_id);
+      if (!categoryId || !classificationId) {
+        return res.status(400).send('Invalid Quick Add category or classification.');
+      }
+
+      const [classifications] = await db.execute(
+        `SELECT classification_id
+         FROM resource_classifications
+         WHERE classification_id = ? AND company_id = ?
+           AND category_id = ? AND is_active = 1`,
+        [classificationId, COMPANY_ID, categoryId]
+      );
+      if (classifications.length === 0) {
+        return res.status(400).send(
+          'Quick Add requires an active classification in the selected category.'
+        );
+      }
+
+      const values = {
+        category_id: String(categoryId),
+        classification_id: String(classificationId),
+        quick_add: '1',
+        quick_add_category_id: String(categoryId),
+        quick_add_classification_id: String(classificationId)
+      };
+      return await renderNew(res, values, '', 200, true);
+    } catch (error) {
+      console.error('Resource form error:', error.code || error.name);
+      return res.status(500).send('Could not load resource form.');
+    }
   });
 
   router.post('/', async (req, res) => {
     const body = req.body || {};
-    const values = Object.fromEntries(['category_id','classification_id','new_classification','unit_id','resource_name','description'].map(key => [key, text(body[key])]));
+    const values = Object.fromEntries([
+      'category_id', 'classification_id', 'new_classification', 'unit_id',
+      'resource_name', 'description', 'quick_add',
+      'quick_add_category_id', 'quick_add_classification_id'
+    ].map(key => [key, text(body[key])]));
     const categoryId = positiveId(values.category_id);
     const classificationId = positiveId(values.classification_id);
     const unitId = positiveId(values.unit_id);
+    const quickAdd = values.quick_add === '1';
+    const quickAddCategoryId = positiveId(values.quick_add_category_id);
+    const quickAddClassificationId =
+      positiveId(values.quick_add_classification_id);
     const length = str => Array.from(str).length;
     let connection;
     let formError = '';
     let status = 400;
     try {
       if (!categoryId || !unitId || !values.resource_name || length(values.resource_name) > 500 || length(values.description) > 2000 || length(values.new_classification) > 150 || (values.classification_id && !classificationId) || Boolean(classificationId) === Boolean(values.new_classification)) {
-        return await renderNew(res, values, 'Select a category and unit, enter a resource name, and choose either an existing or a new classification.', 400);
+        return await renderNew(
+          res, values,
+          'Select a category and unit, enter a resource name, and choose either an existing or a new classification.',
+          400, quickAdd
+        );
+      }
+      if (quickAdd &&
+          (!quickAddCategoryId || !quickAddClassificationId ||
+           categoryId !== quickAddCategoryId ||
+           classificationId !== quickAddClassificationId ||
+           values.new_classification)) {
+        return await renderNew(
+          res, values,
+          'Quick Add must use the category and classification selected in the requirement.',
+          400, true
+        );
       }
       connection = await db.getConnection();
       await connection.beginTransaction();
@@ -158,7 +217,7 @@ module.exports = function resourceRoutes(db) {
     } finally {
       if (connection) connection.release();
     }
-    try { return await renderNew(res, values, formError, status); }
+    try { return await renderNew(res, values, formError, status, quickAdd); }
     catch (error) { console.error('Resource form error:', error.code || error.name); return res.status(500).send('Could not load resource form.'); }
   });
 

@@ -84,6 +84,69 @@
   </table>
 </div>
 
+<h4 class="mt-4">3. Matching Suppliers</h4>
+<div class="card mb-4">
+  <div class="card-body">
+    <div class="mb-3">
+      <strong>Required Classifications:</strong>
+      <ul class="mb-0">
+        {{#each matching.requiredClassifications}}
+        <li>{{classification_name}}{{#unless classification_active}} (inactive){{/unless}}</li>
+        {{else}}
+        <li>None available</li>
+        {{/each}}
+      </ul>
+    </div>
+    <p><strong>Number of matching suppliers:</strong>
+      {{matching.supplierCount}}
+    </p>
+    <p class="text-muted">
+      Matching indicates registered supply capabilities, not confirmed
+      availability or technical compliance.
+    </p>
+
+    {{#if matching.messages}}
+    <div class="alert alert-info" role="status">
+      <ul class="mb-0">
+        {{#each matching.messages}}
+        <li>{{this}}</li>
+        {{/each}}
+      </ul>
+    </div>
+    {{/if}}
+
+    {{#if matching.suppliers}}
+    <div class="table-responsive">
+      <table class="table table-bordered table-striped align-middle mb-0">
+        <thead>
+          <tr>
+            <th>Supplier Name</th>
+            <th>Location</th>
+            <th>Email</th>
+            <th>Phone</th>
+            <th>Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          {{#each matching.suppliers}}
+          <tr>
+            <td>{{provider_name}}</td>
+            <td>{{city_or_county}}</td>
+            <td>{{contact_email}}</td>
+            <td>{{contact_phone}}</td>
+            <td>
+              <a href="/suppliers/{{provider_id}}"
+                 class="btn btn-sm btn-outline-primary">View</a>
+            </td>
+          </tr>
+          {{/each}}
+        </tbody>
+      </table>
+    </div>
+    {{/if}}
+  </div>
+</div>
+
 <hr class="my-4">
 <div class="mb-5">
   <p class="text-muted small">

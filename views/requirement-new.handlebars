@@ -80,6 +80,9 @@
                  role="combobox" aria-autocomplete="list"
                  aria-expanded="false" placeholder="Search or select a resource"
                  autocomplete="off" required>
+          <a class="btn btn-outline-secondary quick-add-resource"
+             href="#" target="_blank" rel="noopener"
+             aria-disabled="true" tabindex="-1">+ New Resource</a>
           <button type="button" class="btn btn-outline-secondary resource-toggle"
                   aria-label="Show resource options">
             <span aria-hidden="true">&#9662;</span>
@@ -100,7 +103,7 @@
       <div class="col-md-6 mb-3">
         <label class="form-label">Required Quantity *</label>
         <input type="number" name="required_qty[]" class="form-control"
-               min="0.001" max="99999999999.999" step="0.001" required>
+               min="0.01" max="99999999999.99" step="0.01" required>
       </div>
       <div class="col-md-6 mb-3">
         <label class="form-label">Unit (from Resource Master)</label>
@@ -140,6 +143,8 @@
   const template = document.getElementById('item-template');
   const category = document.getElementById('requirementCategory');
   let comboboxCount = 0;
+  let previousCategory = category.value;
+  const quickAddRows = new Set();
 
   function getCombo(row) {
     return row.querySelector('.resource-combobox');
@@ -151,6 +156,40 @@
 
   function getResourceId(row) {
     return getCombo(row).querySelector('[name="resource_id[]"]');
+  }
+
+  function getClassification(row) {
+    return row.querySelector('.classification-select');
+  }
+
+  function updateQuickAddLink(row) {
+    const link = row.querySelector('.quick-add-resource');
+    const selected = getClassification(row).selectedOptions[0];
+    const enabled = Boolean(category.value && selected && selected.value &&
+      selected.dataset.categoryId === category.value &&
+      selected.dataset.active !== '0');
+    link.classList.toggle('disabled', !enabled);
+    link.setAttribute('aria-disabled', String(!enabled));
+    link.tabIndex = enabled ? 0 : -1;
+    if (enabled) {
+      const query = new URLSearchParams({
+        quick_add: '1',
+        category_id: category.value,
+        classification_id: selected.value
+      });
+      link.href = `/resources/new?${query}`;
+    } else {
+      link.removeAttribute('href');
+    }
+  }
+
+  function invalidateResourceOptions(row) {
+    const combo = getCombo(row);
+    combo._resourceRequestId = (combo._resourceRequestId || 0) + 1;
+    combo._resources = null;
+    combo._resourcesClass = '';
+    combo._loadingResources = null;
+    combo._loadingClassification = '';
   }
 
   function closeResults(row) {
@@ -174,13 +213,12 @@
   function resetResource(row) {
     const combo = getCombo(row);
     const input = getResourceInput(row);
+    invalidateResourceOptions(row);
     getResourceId(row).value = '';
     input.value = '';
     input.dataset.selectedResourceName = '';
     input.setCustomValidity('Select a Resource Master item from the results.');
     row.querySelector('.unit-display').value = '';
-    combo._resources = null;
-    combo._resourcesClass = '';
     combo.querySelector('.resource-results').replaceChildren();
     closeResults(row);
   }
@@ -204,13 +242,13 @@
     const combo = getCombo(row);
     const input = getResourceInput(row);
     const list = combo.querySelector('.resource-results');
-    const classification = row.querySelector('.classification-select');
+    const selectedClassification = getClassification(row).value;
     const resourceId = getResourceId(row).value;
     const allowInactiveExisting =
       resourceId &&
       resourceId === combo.dataset.initialResourceId &&
       combo.dataset.initialResourceActive === '0' &&
-      classification.value === combo.dataset.initialClassificationId;
+      selectedClassification === combo.dataset.initialClassificationId;
     const normalizedQuery = query.toLocaleLowerCase();
     const matches = (combo._resources || []).filter(resource =>
       (resource.isActive || (allowInactiveExisting &&
@@ -222,7 +260,7 @@
     combo._visibleResources = matches;
     combo._activeIndex = -1;
 
-    if (!classification.value) {
+    if (!selectedClassification) {
       addMessage(list, 'Choose a classification to see resources.');
     } else if (matches.length === 0) {
       addMessage(list, 'No matching resources found.');
@@ -283,8 +321,7 @@
   async function loadResources(row, clearSelection = false) {
     const combo = getCombo(row);
     const selectedCategory = category.value;
-    const classification = row.querySelector('.classification-select');
-    const selectedClassification = classification.value;
+    const selectedClassification = getClassification(row).value;
     if (clearSelection) resetResource(row);
     if (!selectedCategory || !selectedClassification) {
       combo._resources = [];
@@ -301,14 +338,17 @@
       category_id: selectedCategory,
       classification_id: selectedClassification
     });
+    const requestId = (combo._resourceRequestId || 0) + 1;
+    combo._resourceRequestId = requestId;
     const loading = fetch(`/requirements/resource-options?${query}`)
       .then(response => {
         if (!response.ok) throw new Error('Could not load resources.');
         return response.json();
       })
       .then(data => {
-        if (category.value !== selectedCategory ||
-            classification.value !== selectedClassification) return;
+        if (requestId !== combo._resourceRequestId ||
+            category.value !== selectedCategory ||
+            getClassification(row).value !== selectedClassification) return;
         combo._resources = data.resources.map(resource => ({
           ...resource,
           isActive: true
@@ -353,9 +393,13 @@
 
   async function loadClassifications(row) {
     const selectedCategory = category.value;
-    const classification = row.querySelector('.classification-select');
-    classification.replaceChildren(new Option('Select Classification', ''));
+    const select = getClassification(row);
+    const requestId = (select._classificationRequestId || 0) + 1;
+    select._classificationRequestId = requestId;
+    select.replaceChildren(new Option('Select Classification', ''));
+    select.disabled = !selectedCategory;
     resetResource(row);
+    updateQuickAddLink(row);
     if (!selectedCategory) return;
 
     const response = await fetch(
@@ -363,9 +407,36 @@
     );
     if (!response.ok) throw new Error('Could not load classifications.');
     const data = await response.json();
-    if (category.value !== selectedCategory) return;
+    if (requestId !== select._classificationRequestId ||
+        category.value !== selectedCategory) return;
     data.classifications.forEach(item => {
-      classification.add(new Option(item.classification_name, item.classification_id));
+      const option = new Option(item.classification_name, item.classification_id);
+      option.dataset.categoryId = selectedCategory;
+      option.dataset.active = '1';
+      select.add(option);
+    });
+    select.disabled = data.classifications.length === 0;
+    select.dataset.previousClassificationId = '';
+    updateQuickAddLink(row);
+  }
+
+  function hasResourceEntry(row) {
+    return Boolean(getResourceId(row).value ||
+      getResourceInput(row).value.trim());
+  }
+
+  function refreshQuickAddResources() {
+    const rows = [...quickAddRows];
+    rows.forEach(row => {
+      if (!row.isConnected) {
+        quickAddRows.delete(row);
+        return;
+      }
+      invalidateResourceOptions(row);
+      loadResources(row).catch(error => {
+        console.error(error);
+        addMessage(getCombo(row).querySelector('.resource-results'), error.message);
+      });
     });
   }
 
@@ -379,6 +450,16 @@
   }
 
   category.addEventListener('change', () => {
+    const hasSelections = [...items.querySelectorAll('.item-row')].some(row =>
+      getClassification(row).value || hasResourceEntry(row)
+    );
+    if (hasSelections && !window.confirm(
+      'Changing the category clears item classifications and Resource Master selections. Descriptions, quantities and specifications will be kept. Continue?'
+    )) {
+      category.value = previousCategory;
+      return;
+    }
+    previousCategory = category.value;
     items.querySelectorAll('.item-row').forEach(row => {
       loadClassifications(row).catch(error => {
         console.error(error);
@@ -389,14 +470,24 @@
 
   items.addEventListener('change', event => {
     const row = event.target.closest('.item-row');
-    if (!row) return;
-    if (event.target.matches('.classification-select')) {
-      loadResources(row, true).catch(error => {
-        console.error(error);
-        alert(error.message);
-      });
+    if (!row || !event.target.matches('.classification-select')) return;
+    const select = getClassification(row);
+    const previousId = select.dataset.previousClassificationId || '';
+    if (hasResourceEntry(row) && !window.confirm(
+      'Changing the classification clears this item’s Resource Master selection. Its description, quantity and specifications will be kept. Continue?'
+    )) {
+      select.value = previousId;
+      return;
     }
+    select.dataset.previousClassificationId = select.value;
+    loadResources(row, true).catch(error => {
+      console.error(error);
+      alert(error.message);
+    });
+    updateQuickAddLink(row);
   });
+
+  window.addEventListener('focus', refreshQuickAddResources);
 
   items.addEventListener('input', event => {
     if (!event.target.matches('.resource-input')) return;
@@ -414,7 +505,17 @@
 
   items.addEventListener('click', event => {
     const row = event.target.closest('.item-row');
-    if (!row || !event.target.closest('.resource-toggle')) return;
+    if (!row) return;
+    const quickAddLink = event.target.closest('.quick-add-resource');
+    if (quickAddLink) {
+      if (quickAddLink.getAttribute('aria-disabled') === 'true') {
+        event.preventDefault();
+      } else {
+        quickAddRows.add(row);
+      }
+      return;
+    }
+    if (!event.target.closest('.resource-toggle')) return;
     const list = getCombo(row).querySelector('.resource-results');
     if (list.hidden) {
       openResults(row, true).catch(error => {

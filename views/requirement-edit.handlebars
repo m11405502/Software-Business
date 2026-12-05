@@ -115,6 +115,9 @@
                        aria-expanded="false"
                        placeholder="Search or select a resource"
                        autocomplete="off" value="{{resource_name}}">
+                <a class="btn btn-outline-secondary quick-add-resource"
+                   href="#" target="_blank" rel="noopener"
+                   aria-disabled="true" tabindex="-1">+ New Resource</a>
                 <button type="button"
                         class="btn btn-outline-secondary resource-toggle"
                         aria-label="Show resource options">
@@ -140,8 +143,8 @@
                      class="quantity-value" value="{{required_qty}}">
               <input type="number"
                      class="form-control quantity-display"
-                     value="{{required_qty_display}}" min="0.001"
-                     max="99999999999.999" step="0.001" required>
+                     value="{{required_qty_display}}" min="0.01"
+                     max="99999999999.99" step="0.01" required>
             </div>
             <div class="col-md-6 mb-3">
               <label class="form-label">Unit</label>
@@ -206,7 +209,9 @@
   const container = document.getElementById('requirementItems');
   const addButton = document.getElementById('addItem');
   const category = document.getElementById('requirementCategory');
+  let previousCategory = category.value;
   let comboboxCount = 0;
+  const quickAddRows = new Set();
 
   function getCombo(row) {
     return row.querySelector('.resource-combobox');
@@ -220,10 +225,73 @@
     return getCombo(row).querySelector('[name="resource_id[]"]');
   }
 
+  function getClassification(row) {
+    return row.querySelector('.classification-select');
+  }
+
+  function updateQuickAddLink(row) {
+    const link = row.querySelector('.quick-add-resource');
+    const selected = getClassification(row).selectedOptions[0];
+    const enabled = Boolean(category.value && selected && selected.value &&
+      selected.dataset.categoryId === category.value &&
+      selected.dataset.active !== '0');
+    link.classList.toggle('disabled', !enabled);
+    link.setAttribute('aria-disabled', String(!enabled));
+    link.tabIndex = enabled ? 0 : -1;
+    if (enabled) {
+      const query = new URLSearchParams({
+        quick_add: '1',
+        category_id: category.value,
+        classification_id: selected.value
+      });
+      link.href = `/resources/new?${query}`;
+    } else {
+      link.removeAttribute('href');
+    }
+  }
+
+  function invalidateResourceOptions(row) {
+    const combo = getCombo(row);
+    combo._resourceRequestId = (combo._resourceRequestId || 0) + 1;
+    combo._resources = null;
+    combo._resourcesClass = '';
+    combo._loadingResources = null;
+    combo._loadingClassification = '';
+  }
+
+  function hasResourceEntry(row) {
+    return Boolean(getResourceId(row).value ||
+      getResourceInput(row).value.trim());
+  }
+
+  function refreshQuickAddResources() {
+    const rows = [...quickAddRows];
+    rows.forEach(row => {
+      if (!row.isConnected) {
+        quickAddRows.delete(row);
+        return;
+      }
+      invalidateResourceOptions(row);
+      loadResources(row).catch(error => {
+        console.error(error);
+        addMessage(getCombo(row).querySelector('.resource-results'), error.message);
+      });
+    });
+  }
+
   function resourceIsRequired(row) {
     return !row.querySelector('[name="item_id[]"]').value ||
       Boolean(row.dataset.originalResourceId) ||
       Boolean(row.querySelector('.classification-select').value);
+  }
+
+  function configureLegacyQuantity(row) {
+    const quantity = row.querySelector('.quantity-display');
+    const displayedValue = Number(quantity.value);
+    if (!Number.isFinite(displayedValue)) return;
+    // The server accepts these exceptions only when the stored value is unchanged.
+    if (displayedValue < 0.01) quantity.min = '0';
+    if (displayedValue > 99999999999.99) quantity.max = quantity.value;
   }
 
   function closeResults(row) {
@@ -247,14 +315,13 @@
   function clearResource(row) {
     const combo = getCombo(row);
     const input = getResourceInput(row);
+    invalidateResourceOptions(row);
     getResourceId(row).value = '';
     input.value = '';
     input.dataset.selectedResourceName = '';
     input.setCustomValidity('');
     row.querySelector('.unit-display').value = '';
     row.querySelector('[name="unit_change_confirmed[]"]').value = '';
-    combo._resources = null;
-    combo._resourcesClass = '';
     combo.querySelector('.resource-results').replaceChildren();
     closeResults(row);
   }
@@ -274,15 +341,18 @@
       ? input.value
       : '';
     input.setCustomValidity('');
+    row.querySelector('.classification-select').dataset.previousClassificationId =
+      row.querySelector('.classification-select').value;
     combo._resources = null;
     combo._resourcesClass = '';
+    updateQuickAddLink(row);
   }
 
   function renderResults(row, query = '') {
     const combo = getCombo(row);
     const input = getResourceInput(row);
     const list = combo.querySelector('.resource-results');
-    const classification = row.querySelector('.classification-select');
+    const classification = getClassification(row);
     const resourceId = getResourceId(row).value;
     const allowInactiveExisting =
       combo.dataset.initialResourceId &&
@@ -365,25 +435,36 @@
 
   async function loadClassifications(row) {
     const selectedCategory = category.value;
-    const select = row.querySelector('.classification-select');
+    const select = getClassification(row);
+    const requestId = (select._classificationRequestId || 0) + 1;
+    select._classificationRequestId = requestId;
     select.replaceChildren(new Option('Select Classification', ''));
     clearResource(row);
+    select.disabled = !selectedCategory;
+    updateQuickAddLink(row);
     if (!selectedCategory) return;
     const response = await fetch(
       `/requirements/resource-options?category_id=${encodeURIComponent(selectedCategory)}`
     );
     if (!response.ok) throw new Error('Could not load classifications.');
     const data = await response.json();
-    if (category.value !== selectedCategory) return;
+    if (requestId !== select._classificationRequestId ||
+        category.value !== selectedCategory) return;
     data.classifications.forEach(item => {
-      select.add(new Option(item.classification_name, item.classification_id));
+      const option = new Option(item.classification_name, item.classification_id);
+      option.dataset.categoryId = selectedCategory;
+      option.dataset.active = '1';
+      select.add(option);
     });
+    select.disabled = data.classifications.length === 0;
+    select.dataset.previousClassificationId = '';
+    updateQuickAddLink(row);
   }
 
   async function loadResources(row, clearSelection = false) {
     const combo = getCombo(row);
     const selectedCategory = category.value;
-    const classification = row.querySelector('.classification-select');
+    const classification = getClassification(row);
     const selectedClassification = classification.value;
     if (clearSelection) clearResource(row);
     if (!selectedCategory || !selectedClassification) {
@@ -401,13 +482,16 @@
       category_id: selectedCategory,
       classification_id: selectedClassification
     });
+    const requestId = (combo._resourceRequestId || 0) + 1;
+    combo._resourceRequestId = requestId;
     const loading = fetch(`/requirements/resource-options?${query}`)
       .then(response => {
         if (!response.ok) throw new Error('Could not load resources.');
         return response.json();
       })
       .then(data => {
-        if (category.value !== selectedCategory ||
+        if (requestId !== combo._resourceRequestId ||
+            category.value !== selectedCategory ||
             classification.value !== selectedClassification) return;
         combo._resources = data.resources.map(resource => ({
           ...resource,
@@ -473,6 +557,15 @@
   }
 
   category.addEventListener('change', () => {
+    const hasSelections = [...container.querySelectorAll('.requirement-item')]
+      .some(row => getClassification(row).value || hasResourceEntry(row));
+    if (hasSelections && !window.confirm(
+      'Changing the category clears item classifications and Resource Master selections. Descriptions, quantities and specifications will be kept. Continue?'
+    )) {
+      category.value = previousCategory;
+      return;
+    }
+    previousCategory = category.value;
     container.querySelectorAll('.requirement-item').forEach(row => {
       loadClassifications(row).catch(error => {
         console.error(error);
@@ -485,17 +578,32 @@
     const row = event.target.closest('.requirement-item');
     if (!row) return;
     if (event.target.matches('.classification-select')) {
+      const select = getClassification(row);
+      const previousId = select.dataset.previousClassificationId || '';
+      if (hasResourceEntry(row) && !window.confirm(
+        'Changing the classification clears this item’s Resource Master selection. Its description, quantity and specifications will be kept. Continue?'
+      )) {
+        select.value = previousId;
+        return;
+      }
+      select.dataset.previousClassificationId = select.value;
       loadResources(row, true).catch(error => {
         console.error(error);
         alert(error.message);
       });
+      updateQuickAddLink(row);
     }
   });
+
+  window.addEventListener('focus', refreshQuickAddResources);
 
   container.addEventListener('input', event => {
     if (event.target.matches('.quantity-display')) {
       const row = event.target.closest('.requirement-item');
       row.querySelector('.quantity-value').value = event.target.value;
+      event.target.min = '0.01';
+      event.target.max = '99999999999.99';
+      event.target.step = '0.01';
       return;
     }
     if (!event.target.matches('.resource-input')) return;
@@ -513,7 +621,17 @@
 
   container.addEventListener('click', event => {
     const row = event.target.closest('.requirement-item');
-    if (!row || !event.target.closest('.resource-toggle')) return;
+    if (!row) return;
+    const quickAddLink = event.target.closest('.quick-add-resource');
+    if (quickAddLink) {
+      if (quickAddLink.getAttribute('aria-disabled') === 'true') {
+        event.preventDefault();
+      } else {
+        quickAddRows.add(row);
+      }
+      return;
+    }
+    if (!event.target.closest('.resource-toggle')) return;
     const list = getCombo(row).querySelector('.resource-results');
     if (list.hidden) {
       openResults(row, true).catch(error => {
@@ -593,8 +711,12 @@
     clone.querySelector('[name="item_id[]"]').value = '';
     clone.querySelector('[name="item_description[]"]').value = '';
     clone.querySelector('.quantity-value').value = '';
-    clone.querySelector('.quantity-display').value = '';
-    clone.querySelector('.quantity-display').dataset.initialDisplayValue = '';
+    const quantityDisplay = clone.querySelector('.quantity-display');
+    quantityDisplay.value = '';
+    quantityDisplay.min = '0.01';
+    quantityDisplay.max = '99999999999.99';
+    quantityDisplay.step = '0.01';
+    quantityDisplay.dataset.initialDisplayValue = '';
     clone.querySelector('[name="material_specification[]"]').value = '';
     clone.querySelector('[name="delivery_destination[]"]').value = '';
     const legacyNotice = clone.querySelector('.text-warning');
@@ -616,6 +738,7 @@
     clearResource(clone);
     container.appendChild(clone);
     initializeCombobox(clone);
+    updateQuickAddLink(clone);
     updateNumbers();
   });
 
@@ -631,8 +754,10 @@
 
   container.querySelectorAll('.requirement-item').forEach(row => {
     initializeCombobox(row);
-    row.querySelector('.quantity-display').dataset.initialDisplayValue =
-      row.querySelector('.quantity-display').value;
+    updateQuickAddLink(row);
+    const quantity = row.querySelector('.quantity-display');
+    quantity.dataset.initialDisplayValue = quantity.value;
+    configureLegacyQuantity(row);
   });
   updateNumbers();
 })();
