@@ -1,0 +1,72 @@
+<h1>Add New Resources</h1>
+<p class="text-muted">Add a resource to the company catalogue for Demo Contractor.</p>
+{{#if error}}<div class="alert alert-danger" role="alert">{{error}}</div>{{/if}}
+<form action="/resources" method="POST" id="resource-form">
+  {{#if quickAdd}}
+  <input type="hidden" name="quick_add" value="1">
+  <input type="hidden" name="quick_add_category_id" value="{{values.quick_add_category_id}}">
+  <input type="hidden" name="quick_add_classification_id" value="{{values.quick_add_classification_id}}">
+  <input type="hidden" name="category_id" value="{{values.category_id}}">
+  <input type="hidden" name="classification_id" value="{{values.classification_id}}">
+  <div class="mb-3"><label class="form-label">Category</label>
+    <div class="form-control">
+      {{#each categories}}{{#if selected}}{{category_name}}{{/if}}{{/each}}
+    </div>
+  </div>
+  <div class="mb-3"><label class="form-label">Classification</label>
+    <div class="form-control">
+      {{#each classifications}}{{#if selected}}{{classification_name}}{{/if}}{{/each}}
+    </div>
+  </div>
+  {{else}}
+  <div class="mb-3"><label for="category" class="form-label">Category *</label>
+    <select id="category" name="category_id" class="form-select" required><option value="">Select category</option>
+    {{#each categories}}<option value="{{category_id}}" {{#if selected}}selected{{/if}}>{{category_name}}</option>{{/each}}</select></div>
+  <div class="mb-3"><label for="classification" class="form-label">Classification *</label>
+    <select id="classification" name="classification_id" class="form-select"><option value="">Select existing classification</option>
+    {{#each classifications}}<option value="{{classification_id}}" data-category="{{category_id}}" {{#if selected}}selected{{/if}}>{{classification_name}}</option>{{/each}}</select>
+    <button type="button" id="add-classification" class="btn btn-outline-primary btn-sm mt-2">+ Add New Classification</button>
+  </div>
+  <div class="mb-3" id="new-classification-group" {{#unless values.new_classification}}hidden{{/unless}}>
+    <label for="new-classification" class="form-label">New classification name *</label>
+    <input type="text" class="form-control" id="new-classification" name="new_classification" maxlength="150" value="{{values.new_classification}}">
+    <div class="form-text">The classification will be saved when the resource is saved.</div>
+  </div>
+  {{/if}}
+  <div class="mb-3"><label for="resource-name" class="form-label">Resource Name *</label>
+    <input type="text" id="resource-name" name="resource_name" class="form-control" maxlength="500" required value="{{values.resource_name}}" placeholder="Include relevant technical specifications"></div>
+  <div class="mb-3"><label for="unit" class="form-label">Unit of Measurement *</label>
+    <select id="unit" name="unit_id" class="form-select" required><option value="">Select unit</option>
+    {{#each units}}<option value="{{unit_id}}" {{#if selected}}selected{{/if}}>{{unit_code}} — {{unit_name}}</option>{{/each}}</select></div>
+  <div class="mb-3"><label for="description" class="form-label">Additional Description</label>
+    <textarea id="description" name="description" class="form-control" rows="3" maxlength="2000">{{values.description}}</textarea></div>
+  <a href="/resources" class="btn btn-secondary">Cancel</a>
+  <button type="submit" class="btn btn-primary">Save Resource</button>
+</form>
+{{#unless quickAdd}}
+<script>
+(() => {
+  const category = document.getElementById('category');
+  const classification = document.getElementById('classification');
+  const group = document.getElementById('new-classification-group');
+  const input = document.getElementById('new-classification');
+  const toggle = document.getElementById('add-classification');
+  function filter() {
+    for (const opt of classification.options) {
+      const hidden = !!opt.value && (!category.value || opt.dataset.category !== category.value);
+      opt.hidden = hidden; opt.disabled = hidden;
+      if (hidden && opt.selected) classification.value = '';
+    }
+  }
+  function setMode(newMode) {
+    group.hidden = !newMode; input.disabled = !newMode; input.required = newMode;
+    classification.disabled = newMode; classification.required = !newMode;
+    toggle.textContent = newMode ? 'Use Existing Classification' : '+ Add New Classification';
+    if (newMode) classification.value = ''; else input.value = '';
+  }
+  category.addEventListener('change', filter);
+  toggle.addEventListener('click', () => setMode(group.hidden));
+  filter(); setMode(!group.hidden);
+})();
+</script>
+{{/unless}}

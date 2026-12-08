@@ -8,6 +8,56 @@ app.engine('handlebars', engine());
 app.set('view engine', 'handlebars');
 const host = '127.0.0.1';
 const port = 3001;
+const supplierCompanyId = 1;
+const MAX_REQUIRED_QUANTITY = 99999999999.99;
+const REQUIRED_QUANTITY_PATTERN =
+  /^(?:0|[1-9]\d{0,10})(?:\.\d{1,2})?$/;
+const REQUIRED_QUANTITY_ERROR =
+  'Required quantities must be at least 0.01, use no more than two decimal places, and not exceed 99999999999.99.';
+const isValidRequiredQuantity = value =>
+  typeof value === 'string' &&
+  REQUIRED_QUANTITY_PATTERN.test(value) &&
+  Number(value) >= 0.01 &&
+  Number(value) <= MAX_REQUIRED_QUANTITY;
+
+const supplierIds = value => {
+  const values = value === undefined ? [] :
+    Array.isArray(value) ? value : [value];
+
+  if (values.some(item =>
+    typeof item !== 'string' ||
+    !/^[1-9]\d*$/.test(item) ||
+    !Number.isSafeInteger(Number(item))
+  )) {
+    return null;
+  }
+
+  return [...new Set(values.map(Number))];
+};
+
+const groupSupplierClassifications = (
+  categories,
+  classifications,
+  selectedCategoryIds = new Set()
+) => {
+  const grouped = new Map();
+
+  for (const classification of classifications) {
+    const categoryId = String(classification.category_id);
+    if (!grouped.has(categoryId)) grouped.set(categoryId, []);
+    grouped.get(categoryId).push({
+      ...classification,
+      selected: Boolean(Number(classification.assigned)),
+      inactive: Number(classification.is_active) !== 1
+    });
+  }
+
+  return categories.map(category => ({
+    ...category,
+    selected: selectedCategoryIds.has(String(category.category_id)),
+    classifications: grouped.get(String(category.category_id)) || []
+  }));
+};
 
 app.get('/', (req, res) => {
   res.send('Software Business - Express is running.');
@@ -27,20 +77,62 @@ app.get('/categories', async (req, res) => {
   }
 });
 
+
 app.get('/suppliers', async (req, res) => {
   try {
-    const [providers] = await db.execute(
-      `SELECT provider_id, provider_name,
-              contact_email, contact_phone
-       FROM providers
-       WHERE company_id = ?
-       ORDER BY provider_name`,
-      [1]
+    const [rows] = await db.execute(
+      `SELECT p.provider_id,
+              p.provider_name,
+              p.city_or_county,
+              p.contact_email,
+              p.contact_phone,
+              rc.category_name
+       FROM providers p
+       LEFT JOIN provider_categories pc
+         ON p.provider_id = pc.provider_id
+       LEFT JOIN resource_categories rc
+         ON pc.category_id = rc.category_id
+       WHERE p.company_id = ?
+       ORDER BY p.provider_name,
+                p.provider_id,
+                rc.category_name`,
+      [supplierCompanyId]
     );
 
+    const providerMap = new Map();
+
+    for (const row of rows) {
+      if (!providerMap.has(row.provider_id)) {
+        providerMap.set(row.provider_id, {
+          provider_id: row.provider_id,
+          provider_name: row.provider_name,
+          city_or_county: row.city_or_county,
+          contact_email: row.contact_email,
+          contact_phone: row.contact_phone,
+          categories: []
+        });
+      }
+
+      const provider = providerMap.get(row.provider_id);
+
+      if (
+        row.category_name &&
+        !provider.categories.includes(row.category_name)
+      ) {
+        provider.categories.push(row.category_name);
+      }
+    }
+
+    const providers = Array.from(providerMap.values());
+
     res.render('suppliers', { providers });
+
   } catch (error) {
-    console.error('Supplier list error:', error.code);
+    console.error(
+      'Supplier list error:',
+      error.code || error.message
+    );
+
     res.status(500).send('Could not load suppliers.');
   }
 });
@@ -53,7 +145,21 @@ app.get('/suppliers/new', async (req, res) => {
        ORDER BY category_id`
     );
 
-    res.render('supplier-new', { categories });
+    const [classifications] = await db.execute(
+      `SELECT classification_id, category_id, classification_name,
+              is_active, 0 AS assigned
+       FROM resource_classifications
+       WHERE company_id = ? AND is_active = 1
+       ORDER BY category_id, classification_name`,
+      [supplierCompanyId]
+    );
+
+    res.render('supplier-new', {
+      categories: groupSupplierClassifications(
+        categories,
+        classifications
+      )
+    });
   } catch (error) {
     console.error('Add Supplier form error:', error.code);
     res.status(500).send('Could not load Add Supplier form.');
@@ -75,9 +181,8 @@ app.post('/suppliers', async (req, res) => {
   const companyEmail = clean(req.body.contact_email);
   const companyPhone = clean(req.body.contact_phone);
 
-  const categoryIds = [
-    ...new Set(toArray(req.body.category_ids).map(Number))
-  ];
+  const categoryIds = supplierIds(req.body.category_ids);
+  const classificationIds = supplierIds(req.body.classification_ids);
 
   const names = toArray(req.body.contact_name);
   const positions = toArray(req.body.position_title);
@@ -91,8 +196,8 @@ app.post('/suppliers', async (req, res) => {
     !providerName || providerName.length > 255 ||
     city.length > 100 || address.length > 500 ||
     companyEmail.length > 255 || companyPhone.length > 100 ||
-    categoryIds.length === 0 ||
-    categoryIds.some(id => !Number.isSafeInteger(id) || id < 1) ||
+    categoryIds === null || categoryIds.length === 0 ||
+    classificationIds === null ||
     names.length === 0 || names.length > 30 ||
     !Number.isInteger(primaryIndex) ||
     primaryIndex < 0 || primaryIndex >= names.length
@@ -136,13 +241,33 @@ app.post('/suppliers', async (req, res) => {
       return res.status(400).send('Invalid supplier category.');
     }
 
+    let classifications = [];
+    if (classificationIds.length) {
+      const classificationPlaceholders =
+        classificationIds.map(() => '?').join(',');
+      const categoryPlaceholders = categoryIds.map(() => '?').join(',');
+      [classifications] = await connection.execute(
+        `SELECT classification_id, category_id
+         FROM resource_classifications
+         WHERE classification_id IN (${classificationPlaceholders})
+           AND category_id IN (${categoryPlaceholders})
+           AND company_id = ? AND is_active = 1`,
+        [...classificationIds, ...categoryIds, supplierCompanyId]
+      );
+
+      if (classifications.length !== classificationIds.length) {
+        await connection.rollback();
+        return res.status(400).send('Invalid supplier classification.');
+      }
+    }
+
     // Create supplier for the local demo contractor.
     const [result] = await connection.execute(
       `INSERT INTO providers
        (company_id, provider_name, city_or_county,
         address, contact_email, contact_phone)
        VALUES (?, ?, ?, ?, ?, ?)`,
-      [1, providerName, city || null, address || null,
+      [supplierCompanyId, providerName, city || null, address || null,
        companyEmail || null, companyPhone || null]
     );
 
@@ -154,6 +279,20 @@ app.post('/suppliers', async (req, res) => {
         `INSERT INTO provider_categories
          (provider_id, category_id) VALUES (?, ?)`,
         [providerId, categoryId]
+      );
+    }
+
+    for (const classification of classifications) {
+      await connection.execute(
+        `INSERT INTO provider_classifications
+         (provider_id, classification_id, company_id, category_id)
+         VALUES (?, ?, ?, ?)`,
+        [
+          providerId,
+          classification.classification_id,
+          supplierCompanyId,
+          classification.category_id
+        ]
       );
     }
 
@@ -202,7 +341,7 @@ app.get('/suppliers/:id', async (req, res) => {
               address, contact_email, contact_phone
        FROM providers
        WHERE provider_id = ? AND company_id = ?`,
-      [providerId, 1]
+      [providerId, supplierCompanyId]
     );
 
     if (providers.length === 0) {
@@ -219,6 +358,36 @@ app.get('/suppliers/:id', async (req, res) => {
       [providerId]
     );
 
+    const [classificationRows] = await db.execute(
+      `SELECT rc.category_id, rc.category_name,
+              c.classification_id, c.classification_name, c.is_active
+       FROM provider_classifications pc
+       JOIN resource_classifications c
+         ON c.classification_id = pc.classification_id
+        AND c.company_id = pc.company_id
+        AND c.category_id = pc.category_id
+       JOIN resource_categories rc
+         ON rc.category_id = pc.category_id
+       WHERE pc.provider_id = ? AND pc.company_id = ?
+       ORDER BY rc.category_name, c.classification_name`,
+      [providerId, supplierCompanyId]
+    );
+
+    const suppliedResourceMap = new Map();
+    for (const row of classificationRows) {
+      const key = String(row.category_id);
+      if (!suppliedResourceMap.has(key)) {
+        suppliedResourceMap.set(key, {
+          category_name: row.category_name,
+          classifications: []
+        });
+      }
+      suppliedResourceMap.get(key).classifications.push({
+        ...row,
+        inactive: Number(row.is_active) !== 1
+      });
+    }
+
     const [contacts] = await db.execute(
       `SELECT contact_name, position_title,
               contact_phone, contact_email,
@@ -232,6 +401,7 @@ app.get('/suppliers/:id', async (req, res) => {
     res.render('supplier-detail', {
       provider: { ...providers[0] },
       categories: categories.map(row => ({ ...row })),
+      suppliedResources: Array.from(suppliedResourceMap.values()),
       contacts: contacts.map(row => ({ ...row }))
     });
 
@@ -254,7 +424,7 @@ app.get('/suppliers/:id/edit', async (req, res) => {
               address, contact_email, contact_phone
        FROM providers
        WHERE provider_id = ? AND company_id = ?`,
-      [providerId, 1]
+      [providerId, supplierCompanyId]
     );
 
     if (providers.length === 0) {
@@ -268,13 +438,29 @@ app.get('/suppliers/:id/edit', async (req, res) => {
     );
 
     const selectedIds = new Set(
-      selectedCategories.map(row => row.category_id)
+      selectedCategories.map(row => String(row.category_id))
     );
 
     const [categories] = await db.execute(
       `SELECT category_id, category_name
        FROM resource_categories
        ORDER BY category_id`
+    );
+
+    const [classifications] = await db.execute(
+      `SELECT c.classification_id, c.category_id,
+              c.classification_name, c.is_active,
+              (pc.classification_id IS NOT NULL) AS assigned
+       FROM resource_classifications c
+       LEFT JOIN provider_classifications pc
+         ON pc.classification_id = c.classification_id
+        AND pc.company_id = c.company_id
+        AND pc.category_id = c.category_id
+        AND pc.provider_id = ?
+       WHERE c.company_id = ?
+         AND (c.is_active = 1 OR pc.classification_id IS NOT NULL)
+       ORDER BY c.category_id, c.classification_name`,
+      [providerId, supplierCompanyId]
     );
 
     const [contacts] = await db.execute(
@@ -288,23 +474,24 @@ app.get('/suppliers/:id/edit', async (req, res) => {
 
     res.render('supplier-edit', {
       provider: { ...providers[0] },
-      categories: categories.map(category => ({
-        ...category,
-        selected: selectedIds.has(category.category_id)
-      })),
+      categories: groupSupplierClassifications(
+        categories,
+        classifications,
+        selectedIds
+      ),
       contacts: contacts.map(contact => ({ ...contact }))
     });
 
   } catch (error) {
-    console.error('Edit Supplier error:', error.code || error.message);
-    res.status(500).send('Could not load Edit Supplier form.');
+    console.error('Update Supplier form error:', error.code || error.message);
+    res.status(500).send('Could not load Update Supplier form.');
   }
 });
 
 
 app.post('/suppliers/:id/update', async (req, res) => {
   const providerId = Number(req.params.id);
-  const companyId = 1; // Local demo contractor only
+  const companyId = supplierCompanyId;
 
   const toArray = value =>
     value === undefined ? [] :
@@ -323,9 +510,8 @@ app.post('/suppliers/:id/update', async (req, res) => {
   const email = clean(req.body.contact_email);
   const phone = clean(req.body.contact_phone);
 
-  const categoryIds = [...new Set(
-    toArray(req.body.category_ids).map(Number)
-  )];
+  const categoryIds = supplierIds(req.body.category_ids);
+  const classificationIds = supplierIds(req.body.classification_ids);
 
   const ids = toArray(req.body.contact_id);
   const names = toArray(req.body.contact_name);
@@ -340,8 +526,8 @@ app.post('/suppliers/:id/update', async (req, res) => {
     !name || name.length > 255 ||
     city.length > 100 || address.length > 500 ||
     email.length > 255 || phone.length > 100 ||
-    categoryIds.length === 0 ||
-    categoryIds.some(id => !Number.isSafeInteger(id) || id < 1)
+    categoryIds === null || categoryIds.length === 0 ||
+    classificationIds === null
   ) {
     return res.status(400).send('Invalid supplier information.');
   }
@@ -418,6 +604,37 @@ app.post('/suppliers/:id/update', async (req, res) => {
       return res.status(400).send('Invalid supplier category.');
     }
 
+    let classifications = [];
+    if (classificationIds.length) {
+      const classificationPlaceholders =
+        classificationIds.map(() => '?').join(',');
+      const categoryPlaceholders = categoryIds.map(() => '?').join(',');
+      [classifications] = await connection.execute(
+        `SELECT c.classification_id, c.category_id
+         FROM resource_classifications c
+         LEFT JOIN provider_classifications pc
+           ON pc.classification_id = c.classification_id
+          AND pc.company_id = c.company_id
+          AND pc.category_id = c.category_id
+          AND pc.provider_id = ?
+         WHERE c.classification_id IN (${classificationPlaceholders})
+           AND c.category_id IN (${categoryPlaceholders})
+           AND c.company_id = ?
+           AND (c.is_active = 1 OR pc.classification_id IS NOT NULL)`,
+        [
+          providerId,
+          ...classificationIds,
+          ...categoryIds,
+          companyId
+        ]
+      );
+
+      if (classifications.length !== classificationIds.length) {
+        await connection.rollback();
+        return res.status(400).send('Invalid supplier classification.');
+      }
+    }
+
     // Verify submitted contact IDs belong to this supplier.
     const [existingContacts] = await connection.execute(
       `SELECT contact_id FROM provider_contacts
@@ -454,6 +671,12 @@ app.post('/suppliers/:id/update', async (req, res) => {
       ]
     );
 
+    // Classification links must be removed before their category links.
+    await connection.execute(
+      `DELETE FROM provider_classifications WHERE provider_id = ?`,
+      [providerId]
+    );
+
     // Replace category associations.
     await connection.execute(
       `DELETE FROM provider_categories WHERE provider_id = ?`,
@@ -465,6 +688,20 @@ app.post('/suppliers/:id/update', async (req, res) => {
         `INSERT INTO provider_categories
          (provider_id, category_id) VALUES (?, ?)`,
         [providerId, categoryId]
+      );
+    }
+
+    for (const classification of classifications) {
+      await connection.execute(
+        `INSERT INTO provider_classifications
+         (provider_id, classification_id, company_id, category_id)
+         VALUES (?, ?, ?, ?)`,
+        [
+          providerId,
+          classification.classification_id,
+          companyId,
+          classification.category_id
+        ]
       );
     }
 
@@ -522,7 +759,7 @@ app.post('/suppliers/:id/update', async (req, res) => {
 
 app.post('/suppliers/:id/delete', async (req, res) => {
   const providerId = Number(req.params.id);
-  const companyId = 1; // Local demo contractor only
+  const companyId = supplierCompanyId;
 
   if (!Number.isSafeInteger(providerId) || providerId < 1) {
     return res.status(400).send('Invalid supplier ID.');
@@ -547,6 +784,13 @@ app.post('/suppliers/:id/delete', async (req, res) => {
       await connection.rollback();
       return res.status(404).send('Supplier not found.');
     }
+
+    // Remove supplier classifications before category links (RESTRICT FKs).
+    await connection.execute(
+      `DELETE FROM provider_classifications
+       WHERE provider_id = ? AND company_id = ?`,
+      [providerId, companyId]
+    );
 
     // Remove related contact persons.
     await connection.execute(
@@ -608,7 +852,7 @@ app.get('/requirements', async (req, res) => {
          ON r.category_id = rc.category_id
        WHERE p.company_id = ?
        ORDER BY r.requirement_id DESC`,
-      [1]
+      [supplierCompanyId]
     );
 
     res.render('requirements', {
@@ -635,7 +879,7 @@ app.get('/requirements/new', async (req, res) => {
        FROM projects
        WHERE company_id = ? AND status = 'ACTIVE'
        ORDER BY project_name`,
-      [1]
+      [supplierCompanyId]
     );
 
     const [categories] = await db.execute(
@@ -644,16 +888,9 @@ app.get('/requirements/new', async (req, res) => {
        ORDER BY category_id`
     );
 
-    const [units] = await db.execute(
-      `SELECT unit_id, unit_code, unit_name
-       FROM units
-       ORDER BY unit_id`
-    );
-
     res.render('requirement-new', {
       projects: projects.map(row => ({ ...row })),
-      categories: categories.map(row => ({ ...row })),
-      units: units.map(row => ({ ...row }))
+      categories: categories.map(row => ({ ...row }))
     });
 
   } catch (error) {
@@ -666,14 +903,68 @@ app.get('/requirements/new', async (req, res) => {
   }
 });
 
+app.get('/requirements/resource-options', async (req, res) => {
+  const categoryId = Number(req.query.category_id);
+  const classificationId = req.query.classification_id === undefined
+    ? null
+    : Number(req.query.classification_id);
+
+  if (!Number.isSafeInteger(categoryId) || categoryId < 1 ||
+      (classificationId !== null &&
+       (!Number.isSafeInteger(classificationId) || classificationId < 1))) {
+    return res.status(400).json({ error: 'Invalid category or classification.' });
+  }
+
+  try {
+    const [classifications] = await db.execute(
+      `SELECT classification_id, classification_name
+       FROM resource_classifications
+       WHERE company_id = ? AND category_id = ? AND is_active = 1
+       ORDER BY classification_name, classification_id`,
+      [supplierCompanyId, categoryId]
+    );
+
+    let resources = [];
+    if (classificationId !== null) {
+      const [matches] = await db.execute(
+        `SELECT r.resource_id, r.resource_name, r.unit_id,
+                u.unit_code, u.unit_name
+         FROM resources r
+         JOIN resource_classifications c
+           ON c.classification_id = r.classification_id
+          AND c.company_id = r.company_id
+         JOIN units u ON u.unit_id = r.unit_id
+         WHERE r.company_id = ?
+           AND c.category_id = ?
+           AND c.classification_id = ?
+           AND c.is_active = 1
+           AND r.is_active = 1
+         ORDER BY r.resource_name, r.resource_id`,
+        [supplierCompanyId, categoryId, classificationId]
+      );
+      resources = matches.map(row => ({ ...row }));
+    }
+
+    return res.json({
+      classifications: classifications.map(row => ({ ...row })),
+      resources
+    });
+  } catch (error) {
+    console.error('Requirement resource options error:',
+      error.code || error.message);
+    return res.status(500).json({ error: 'Could not load Resource Master options.' });
+  }
+});
+
 
 app.post('/requirements', async (req, res) => {
-  const companyId = 1; // Demo Contractor
+  const companyId = supplierCompanyId;
   const demoUserId = 1; // Demo Procurement Officer
 
-  const toArray = value =>
-    value === undefined ? [] :
-    Array.isArray(value) ? value : [value];
+  const toArray = name => {
+    const value = req.body[name] ?? req.body[`${name}[]`];
+    return value === undefined ? [] : Array.isArray(value) ? value : [value];
+  };
 
   const clean = value =>
     typeof value === 'string' ? value.trim() : '';
@@ -683,9 +974,12 @@ app.post('/requirements', async (req, res) => {
   const title = clean(req.body.title);
   const neededBy = clean(req.body.needed_by);
 
-  const descriptions = toArray(req.body.item_description);
-  const quantities = toArray(req.body.required_qty);
-  const unitIds = toArray(req.body.unit_id);
+  const descriptions = toArray('item_description');
+  const quantities = toArray('required_qty');
+  const classificationIds = toArray('classification_id');
+  const resourceIds = toArray('resource_id');
+  const specifications = toArray('material_specification');
+  const destinations = toArray('delivery_destination');
 
   // Validate requirement information.
   if (
@@ -716,7 +1010,10 @@ app.post('/requirements', async (req, res) => {
     descriptions.length < 1 ||
     descriptions.length > 30 ||
     quantities.length !== descriptions.length ||
-    unitIds.length !== descriptions.length
+    classificationIds.length !== descriptions.length ||
+    resourceIds.length !== descriptions.length ||
+    specifications.length !== descriptions.length ||
+    destinations.length !== descriptions.length
   ) {
     return res.status(400).send('Invalid requirement items.');
   }
@@ -724,20 +1021,30 @@ app.post('/requirements', async (req, res) => {
   const items = descriptions.map((description, index) => ({
     description: clean(description),
     quantity: clean(quantities[index]),
-    unitId: Number(unitIds[index])
+    classificationId: Number(classificationIds[index]),
+    resourceId: Number(resourceIds[index]),
+    specification: typeof specifications[index] === 'string'
+      ? specifications[index] : '',
+    destination: typeof destinations[index] === 'string'
+      ? destinations[index] : ''
   }));
 
-  // Validate descriptions, quantities and units.
+  if (items.some(item => !isValidRequiredQuantity(item.quantity))) {
+    return res.status(400).send(REQUIRED_QUANTITY_ERROR);
+  }
+
+  // The Resource Master selection is required for every new item.
   if (items.some(item =>
-    !item.description ||
     item.description.length > 500 ||
-    !/^(?:0|[1-9]\d{0,10})(?:\.\d{1,3})?$/.test(item.quantity) ||
-    Number(item.quantity) <= 0 ||
-    !Number.isSafeInteger(item.unitId) ||
-    item.unitId < 1
+    !Number.isSafeInteger(item.classificationId) ||
+    item.classificationId < 1 ||
+    !Number.isSafeInteger(item.resourceId) ||
+    item.resourceId < 1 ||
+    Buffer.byteLength(item.specification, 'utf8') > 65535 ||
+    item.destination.length > 500
   )) {
     return res.status(400).send(
-      'Invalid item description, quantity or unit.'
+      'Select a Resource Master item and enter a valid description, quantity and specification.'
     );
   }
 
@@ -771,21 +1078,6 @@ app.post('/requirements', async (req, res) => {
     if (categories.length === 0) {
       await connection.rollback();
       return res.status(400).send('Invalid category.');
-    }
-
-    // Verify all measurement units.
-    const uniqueUnitIds = [...new Set(items.map(i => i.unitId))];
-    const placeholders = uniqueUnitIds.map(() => '?').join(',');
-
-    const [validUnits] = await connection.execute(
-      `SELECT unit_id FROM units
-       WHERE unit_id IN (${placeholders})`,
-      uniqueUnitIds
-    );
-
-    if (validUnits.length !== uniqueUnitIds.length) {
-      await connection.rollback();
-      return res.status(400).send('Invalid measurement unit.');
     }
 
     // Find the demo user's assignment to this project.
@@ -834,20 +1126,61 @@ app.post('/requirements', async (req, res) => {
     // Save requirement items.
     for (let index = 0; index < items.length; index++) {
       const item = items[index];
+      const [resources] = await connection.execute(
+        `SELECT r.resource_id, r.resource_name, r.unit_id,
+                r.classification_id, r.is_active AS resource_active,
+                c.category_id, c.is_active AS classification_active
+         FROM resources r
+         JOIN resource_classifications c
+           ON c.classification_id = r.classification_id
+          AND c.company_id = r.company_id
+         WHERE r.resource_id = ?
+           AND r.company_id = ?
+         FOR UPDATE`,
+        [item.resourceId, companyId]
+      );
 
-      await connection.execute(
+      if (resources.length === 0 ||
+          Number(resources[0].classification_id) !== item.classificationId ||
+          Number(resources[0].category_id) !== categoryId ||
+          Number(resources[0].resource_active) !== 1 ||
+          Number(resources[0].classification_active) !== 1) {
+        await connection.rollback();
+        return res.status(400).send(
+          `Select an active Resource Master item in the requirement category (line ${index + 1}).`
+        );
+      }
+
+      const resource = resources[0];
+      const description = item.description || resource.resource_name;
+
+      const [insertedItem] = await connection.execute(
         `INSERT INTO requirement_items
-         (requirement_id, line_no,
+         (requirement_id, line_no, resource_id,
           item_description, required_qty, unit_id)
-         VALUES (?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?)`,
         [
           requirementId,
           index + 1,
-          item.description,
+          resource.resource_id,
+          description,
           item.quantity,
-          item.unitId
+          resource.unit_id
         ]
       );
+
+      if (item.specification || item.destination) {
+        await connection.execute(
+          `INSERT INTO material_requirement_specs
+           (item_id, material_specification, delivery_destination)
+           VALUES (?, ?, ?)`,
+          [
+            insertedItem.insertId,
+            item.specification || null,
+            item.destination || null
+          ]
+        );
+      }
     }
 
     await connection.commit();
@@ -888,6 +1221,7 @@ app.get('/requirements/:id', async (req, res) => {
 const [requirements] = await db.execute(
   `SELECT
      r.requirement_id,
+     r.category_id,
      r.title,
      p.project_name,
      rc.category_name,
@@ -904,7 +1238,7 @@ const [requirements] = await db.execute(
      ON r.category_id = rc.category_id
    WHERE r.requirement_id = ?
      AND p.company_id = ?`,
-  [requirementId, 1]
+  [requirementId, supplierCompanyId]
 );
 
     if (requirements.length === 0) {
@@ -912,22 +1246,146 @@ const [requirements] = await db.execute(
     }
 
     const [items] = await db.execute(
-      `SELECT ri.line_no, ri.item_description,
+      `SELECT ri.line_no, ri.resource_id, ri.item_description,
               FORMAT(ri.required_qty, 2) AS quantity_display,
-              u.unit_code
+              u.unit_code, c.classification_id, c.classification_name,
+              c.company_id AS classification_company_id,
+              c.category_id AS classification_category_id,
+              c.is_active AS classification_active,
+              r.resource_id AS matched_resource_id,
+              r.company_id AS resource_company_id,
+              r.is_active AS resource_active,
+              r.resource_name, (ri.resource_id IS NULL) AS is_legacy,
+              m.material_specification, m.delivery_destination
        FROM requirement_items ri
        JOIN units u ON ri.unit_id = u.unit_id
+       LEFT JOIN resources r ON r.resource_id = ri.resource_id
+       LEFT JOIN resource_classifications c
+         ON c.classification_id = r.classification_id
+        AND c.company_id = r.company_id
+       LEFT JOIN material_requirement_specs m ON m.item_id = ri.item_id
        WHERE ri.requirement_id = ?
        ORDER BY ri.line_no`,
       [requirementId]
     );
+
+    const hasUnlinkedItems = items.some(item => item.resource_id === null);
+    const isValidActiveItem = item =>
+      item.resource_id !== null &&
+      Boolean(item.matched_resource_id) &&
+      Number(item.resource_company_id) === supplierCompanyId &&
+      Boolean(item.classification_id) &&
+      Number(item.classification_company_id) === supplierCompanyId &&
+      Number(item.classification_category_id) ===
+        Number(requirements[0].category_id) &&
+      Number(item.resource_active) === 1 &&
+      Number(item.classification_active) === 1;
+    const hasInvalidOrInactiveItems = items.some(item =>
+      item.resource_id !== null && !isValidActiveItem(item)
+    );
+    const requiredClassifications = new Map(
+      items
+        .filter(item =>
+          item.resource_id !== null &&
+          Boolean(item.classification_id) &&
+          Number(item.classification_company_id) === supplierCompanyId &&
+          Number(item.classification_category_id) ===
+            Number(requirements[0].category_id)
+        )
+        .map(item => [
+          String(item.classification_id),
+          {
+            classification_name: item.classification_name,
+            active: Number(item.classification_active) === 1
+          }
+        ])
+    );
+    const requiredClassificationIds = [...new Set(
+      items
+        .filter(isValidActiveItem)
+        .map(item => String(item.classification_id))
+    )];
+    const matchingMessages = [];
+    let matchingSuppliers = [];
+
+    if (items.length === 0) {
+      matchingMessages.push(
+        'Supplier matching is unavailable because this requirement has no items.'
+      );
+    } else {
+      if (hasUnlinkedItems) {
+        matchingMessages.push(
+          'Supplier matching is unavailable because one or more items are not linked to Resource Master.'
+        );
+      }
+      if (hasInvalidOrInactiveItems) {
+        matchingMessages.push(
+          'Supplier matching is unavailable because one or more resources or classifications are invalid or inactive.'
+        );
+      }
+
+      const eligibleForMatching =
+        !hasUnlinkedItems &&
+        !hasInvalidOrInactiveItems &&
+        requiredClassificationIds.length > 0;
+
+      if (eligibleForMatching) {
+        const classificationPlaceholders = requiredClassificationIds
+          .map(() => '?')
+          .join(', ');
+        const [suppliers] = await db.execute(
+          `SELECT p.provider_id, p.provider_name,
+                  p.city_or_county, p.contact_email, p.contact_phone
+           FROM providers p
+           JOIN provider_classifications pc
+             ON pc.provider_id = p.provider_id
+            AND pc.company_id = p.company_id
+           WHERE p.company_id = ?
+             AND pc.company_id = ?
+             AND pc.category_id = ?
+             AND pc.classification_id IN (${classificationPlaceholders})
+           GROUP BY p.provider_id, p.provider_name, p.city_or_county,
+                    p.contact_email, p.contact_phone
+           HAVING COUNT(DISTINCT pc.classification_id) = ?
+           ORDER BY p.provider_name, p.provider_id`,
+          [
+            supplierCompanyId,
+            supplierCompanyId,
+            requirements[0].category_id,
+            ...requiredClassificationIds,
+            requiredClassificationIds.length
+          ]
+        );
+        matchingSuppliers = suppliers.map(row => ({ ...row }));
+        if (matchingSuppliers.length === 0) {
+          matchingMessages.push(
+            'No supplier matches all required classifications.'
+          );
+        }
+      }
+    }
 
     res.render('requirement-detail', {
       requirement: {
         ...requirements[0],
         needed_by: requirements[0].needed_by || 'Not specified'
       },
-      items: items.map(item => ({ ...item }))
+      items: items.map(item => ({ ...item })),
+      matching: {
+        requiredClassifications: [...requiredClassifications.entries()]
+          .map(([classification_id, classification]) => ({
+            classification_id,
+            classification_name: classification.classification_name ||
+              'Unknown classification',
+            classification_active: classification.active
+          }))
+          .sort((a, b) =>
+            a.classification_name.localeCompare(b.classification_name)
+          ),
+        supplierCount: matchingSuppliers.length,
+        suppliers: matchingSuppliers,
+        messages: matchingMessages
+      }
     });
 
   } catch (error) {
@@ -938,7 +1396,7 @@ const [requirements] = await db.execute(
 
 app.get('/requirements/:id/edit', async (req, res) => {
   const requirementId = Number(req.params.id);
-  const companyId = 1; // Demo Contractor
+  const companyId = supplierCompanyId;
 
   if (!Number.isSafeInteger(requirementId) || requirementId < 1) {
     return res.status(400).send('Invalid requirement ID.');
@@ -980,19 +1438,41 @@ app.get('/requirements/:id/edit', async (req, res) => {
        ORDER BY category_id`
     );
 
-    const [units] = await db.execute(
-      `SELECT unit_id, unit_code
-       FROM units
-       ORDER BY unit_id`
+    const [classifications] = await db.execute(
+      `SELECT c.classification_id, c.category_id,
+              c.classification_name, c.is_active
+       FROM resource_classifications c
+       WHERE c.company_id = ?
+         AND (c.is_active = 1 OR EXISTS (
+           SELECT 1
+           FROM requirement_items ri
+           JOIN resources r ON r.resource_id = ri.resource_id
+           WHERE ri.requirement_id = ?
+             AND r.classification_id = c.classification_id
+         ))
+       ORDER BY c.category_id, c.classification_name`,
+      [companyId, requirementId]
     );
 
     const [items] = await db.execute(
-      `SELECT item_id, line_no, item_description,
-              CAST(required_qty AS CHAR) AS required_qty,
-              unit_id
-       FROM requirement_items
-       WHERE requirement_id = ?
-       ORDER BY line_no`,
+      `SELECT ri.item_id, ri.line_no, ri.item_description,
+              CAST(ri.required_qty AS CHAR) AS required_qty,
+              CAST(ROUND(ri.required_qty, 2) AS CHAR) AS required_qty_display,
+              ri.resource_id, ri.unit_id, u.unit_code,
+              r.resource_name, r.is_active AS resource_active,
+              c.classification_id, c.classification_name,
+              c.category_id AS resource_category_id,
+              c.is_active AS classification_active,
+              m.material_specification, m.delivery_destination,
+              (m.item_id IS NOT NULL) AS has_specification
+       FROM requirement_items ri
+       JOIN units u ON u.unit_id = ri.unit_id
+       LEFT JOIN resources r ON r.resource_id = ri.resource_id
+       LEFT JOIN resource_classifications c
+         ON c.classification_id = r.classification_id
+       LEFT JOIN material_requirement_specs m ON m.item_id = ri.item_id
+       WHERE ri.requirement_id = ?
+       ORDER BY ri.line_no`,
       [requirementId]
     );
 
@@ -1008,14 +1488,25 @@ app.get('/requirements/:id/edit', async (req, res) => {
         selected: Number(c.category_id) ===
           Number(requirement.category_id)
       })),
-      units,
+      classifications: classifications.map(c => ({
+        ...c,
+        inactive: Number(c.is_active) !== 1
+      })),
       items: items.map(item => ({
         ...item,
-        units: units.map(u => ({
-          ...u,
-          selected: Number(u.unit_id) ===
-            Number(item.unit_id)
-        }))
+        is_legacy: item.resource_id === null,
+        resource_active: Number(item.resource_active) === 1,
+        classification_active: Number(item.classification_active) === 1,
+        unit_change_confirmed: false,
+        classifications: classifications
+          .filter(c => Number(c.category_id) === Number(requirement.category_id) ||
+          Number(c.classification_id) === Number(item.classification_id))
+          .map(c => ({
+          ...c,
+          selected: Number(c.classification_id) ===
+            Number(item.classification_id),
+          inactive: Number(c.is_active) !== 1
+          }))
       })),
       statuses: ['DRAFT', 'READY', 'CANCELLED'].map(status => ({
         value: status,
@@ -1034,7 +1525,7 @@ app.get('/requirements/:id/edit', async (req, res) => {
 });
 
 app.post('/requirements/:id/update', async (req, res) => {
-  const companyId = 1; // Local demo contractor
+  const companyId = supplierCompanyId;
   const requirementId = Number(req.params.id);
 
   const fail = (message, status = 400) => {
@@ -1047,6 +1538,17 @@ app.post('/requirements/:id/update', async (req, res) => {
     const value = req.body[name] ?? req.body[`${name}[]`];
     if (value === undefined) return [];
     return Array.isArray(value) ? value : [value];
+  };
+  const text = value => typeof value === 'string' ? value.trim() : '';
+  const optionalId = value => {
+    const raw = text(value);
+    if (!raw) return null;
+    const id = Number(raw);
+    return Number.isSafeInteger(id) && id > 0 ? id : NaN;
+  };
+  const normalizeQuantity = value => {
+    const [whole, fraction = ''] = String(value).split('.');
+    return `${whole.replace(/^0+(?=\d)/, '')}.${fraction.replace(/0+$/, '')}`;
   };
 
   let connection;
@@ -1088,38 +1590,70 @@ app.post('/requirements/:id/update', async (req, res) => {
     const itemIds = asArray('item_id');
     const descriptions = asArray('item_description');
     const quantities = asArray('required_qty');
-    const unitIds = asArray('unit_id');
+    const classificationIds = asArray('classification_id');
+    const resourceIds = asArray('resource_id');
+    const unitConfirmations = asArray('unit_change_confirmed');
+    const specifications = asArray('material_specification');
+    const destinations = asArray('delivery_destination');
 
     if (descriptions.length < 1 || descriptions.length > 30 ||
         itemIds.length !== descriptions.length ||
         quantities.length !== descriptions.length ||
-        unitIds.length !== descriptions.length) {
+        classificationIds.length !== descriptions.length ||
+        resourceIds.length !== descriptions.length ||
+        (specifications.length &&
+         specifications.length !== descriptions.length) ||
+        (destinations.length && destinations.length !== descriptions.length)) {
       throw fail('A requirement must contain 1–30 complete items.');
     }
 
     const items = descriptions.map((description, index) => {
-      const rawId = String(itemIds[index] ?? '').trim();
-      const itemId = rawId ? Number(rawId) : null;
-      const itemDescription = String(description || '').trim();
-      const quantity = String(quantities[index] ?? '').trim();
-      const unitId = Number(unitIds[index]);
+      const itemId = optionalId(itemIds[index]);
+      const classificationId = optionalId(classificationIds[index]);
+      const resourceId = optionalId(resourceIds[index]);
+      const itemDescription = typeof description === 'string'
+        ? description
+        : '';
+      const quantity = text(quantities[index]);
+      const specification = specifications.length
+        ? (typeof specifications[index] === 'string'
+          ? specifications[index] : '')
+        : null;
+      const destination = destinations.length
+        ? (typeof destinations[index] === 'string'
+          ? destinations[index] : '')
+        : null;
 
-      if (rawId &&
-          (!Number.isSafeInteger(itemId) || itemId < 1)) {
+      if (Number.isNaN(itemId)) {
         throw fail(`Invalid item ID at line ${index + 1}.`);
       }
 
-      if (!itemDescription || itemDescription.length > 500) {
+      if (Number.isNaN(classificationId) || Number.isNaN(resourceId)) {
+        throw fail(`Invalid Resource Master selection at line ${index + 1}.`);
+      }
+
+      if ((!itemDescription.trim() && itemId !== null) ||
+          itemDescription.length > 500) {
         throw fail(`Invalid description at line ${index + 1}.`);
       }
 
-      if (!/^\d{1,11}(\.\d{1,2})?$/.test(quantity) ||
-          Number(quantity) <= 0) {
-        throw fail(`Invalid quantity at line ${index + 1}.`);
+      if (!/^-?(?:0|[1-9]\d{0,10})(?:\.\d{1,3})?$/.test(quantity)) {
+        throw fail(
+          `${REQUIRED_QUANTITY_ERROR} (line ${index + 1})`
+        );
       }
 
-      if (!Number.isSafeInteger(unitId) || unitId < 1) {
-        throw fail(`Invalid unit at line ${index + 1}.`);
+      if (specification !== null &&
+          Buffer.byteLength(specification, 'utf8') > 65535) {
+        throw fail(`Specification is too long at line ${index + 1}.`);
+      }
+
+      if (destination !== null && destination.length > 500) {
+        throw fail(`Delivery destination is too long at line ${index + 1}.`);
+      }
+
+      if ((resourceId === null) !== (classificationId === null)) {
+        throw fail(`Select both a classification and Resource Master item at line ${index + 1}.`);
       }
 
       return {
@@ -1127,7 +1661,11 @@ app.post('/requirements/:id/update', async (req, res) => {
         lineNo: index + 1,
         itemDescription,
         quantity,
-        unitId
+        classificationId,
+        resourceId,
+        unitChangeConfirmed: text(unitConfirmations[index]) === 'yes',
+        specification,
+        destination
       };
     });
 
@@ -1139,17 +1677,11 @@ app.post('/requirements/:id/update', async (req, res) => {
       throw fail('Duplicate item IDs are not allowed.');
     }
 
-    console.log('[UPDATE] Requesting database connection');
-
     connection = await db.getConnection();
-
-    console.log('[UPDATE] Database connection acquired');
-    
     await connection.beginTransaction();
 
-    // Check that this requirement belongs to the demo company.
     const [existingRequirements] = await connection.execute(
-      `SELECT r.requirement_id
+      `SELECT r.requirement_id, r.project_id, r.category_id
        FROM requirements r
        JOIN projects p ON r.project_id = p.project_id
        WHERE r.requirement_id = ?
@@ -1161,8 +1693,8 @@ app.post('/requirements/:id/update', async (req, res) => {
     if (existingRequirements.length === 0) {
       throw fail('Requirement not found.', 404);
     }
+    const existingRequirement = existingRequirements[0];
 
-    // Check that the selected project belongs to the company.
     const [projects] = await connection.execute(
       `SELECT project_id
        FROM projects
@@ -1185,34 +1717,129 @@ app.post('/requirements/:id/update', async (req, res) => {
       throw fail('Resource category not found.');
     }
 
-    // Validate all units.
-    for (const unitId of new Set(items.map(item => item.unitId))) {
-      const [units] = await connection.execute(
-        'SELECT unit_id FROM units WHERE unit_id = ?',
-        [unitId]
-      );
-
-      if (units.length === 0) {
-        throw fail(`Unit ${unitId} not found.`);
-      }
-    }
-
-    // Check that submitted item IDs belong to this requirement.
     const [existingItems] = await connection.execute(
-      `SELECT item_id
-       FROM requirement_items
-       WHERE requirement_id = ?
+      `SELECT ri.item_id, ri.line_no, ri.resource_id, ri.unit_id,
+              ri.item_description,
+              CAST(ri.required_qty AS CHAR) AS required_qty,
+              m.material_specification, m.delivery_destination,
+              (m.item_id IS NOT NULL) AS has_specification
+       FROM requirement_items ri
+       LEFT JOIN material_requirement_specs m ON m.item_id = ri.item_id
+       WHERE ri.requirement_id = ?
        FOR UPDATE`,
       [requirementId]
     );
 
-    const existingIds = new Set(
-      existingItems.map(row => Number(row.item_id))
+    const existingById = new Map(
+      existingItems.map(row => [Number(row.item_id), row])
     );
 
     for (const itemId of submittedIds) {
-      if (!existingIds.has(itemId)) {
+      if (!existingById.has(itemId)) {
         throw fail('An item does not belong to this requirement.');
+      }
+    }
+
+    for (const item of items) {
+      if (isValidRequiredQuantity(item.quantity)) continue;
+      const existing = item.itemId === null
+        ? null
+        : existingById.get(item.itemId);
+      if (!existing ||
+          normalizeQuantity(existing.required_qty) !==
+            normalizeQuantity(item.quantity)) {
+        throw fail(
+          `${REQUIRED_QUANTITY_ERROR} (line ${item.lineNo})`
+        );
+      }
+    }
+
+    const [rfqs] = await connection.execute(
+      'SELECT rfq_id FROM rfqs WHERE requirement_id = ? LIMIT 1',
+      [requirementId]
+    );
+    const hasDownstreamRfq = rfqs.length > 0;
+    if (hasDownstreamRfq &&
+        (Number(existingRequirement.project_id) !== projectId ||
+         Number(existingRequirement.category_id) !== categoryId)) {
+      throw fail('Project or category cannot be changed after an RFQ has been created.');
+    }
+
+    for (const item of items) {
+      const existing = item.itemId === null
+        ? null
+        : existingById.get(item.itemId);
+
+      if (item.resourceId === null) {
+        if (!existing) {
+          throw fail(`Select an active Resource Master item for new line ${item.lineNo}.`);
+        }
+        if (existing.resource_id !== null) {
+          throw fail(`Keep or replace the linked Resource Master item on line ${item.lineNo}.`);
+        }
+        item.unitId = Number(existing.unit_id);
+      } else {
+        const [resources] = await connection.execute(
+          `SELECT r.resource_id, r.resource_name, r.unit_id,
+                  r.classification_id, r.is_active AS resource_active,
+                  c.category_id, c.is_active AS classification_active
+           FROM resources r
+           JOIN resource_classifications c
+             ON c.classification_id = r.classification_id
+            AND c.company_id = r.company_id
+           WHERE r.resource_id = ? AND r.company_id = ?
+           FOR UPDATE`,
+          [item.resourceId, companyId]
+        );
+        const resource = resources[0];
+        const unchanged = existing &&
+          Number(existing.resource_id) === item.resourceId;
+
+        if (!resource ||
+            Number(resource.classification_id) !== item.classificationId ||
+            Number(resource.category_id) !== categoryId) {
+          throw fail(`Resource Master selection is incompatible with the requirement category on line ${item.lineNo}.`);
+        }
+
+        if (!unchanged &&
+            (Number(resource.resource_active) !== 1 ||
+             Number(resource.classification_active) !== 1)) {
+          throw fail(`New selections must use an active resource and classification (line ${item.lineNo}).`);
+        }
+
+        item.unitId = Number(resource.unit_id);
+        if (existing && Number(existing.unit_id) !== item.unitId &&
+            !item.unitChangeConfirmed) {
+          throw fail(
+            `Review the unit change on line ${item.lineNo} and confirm it explicitly. No quantity conversion is performed.`
+          );
+        }
+
+        if (item.itemId === null && !item.itemDescription) {
+          item.itemDescription = resource.resource_name;
+        }
+      }
+    }
+
+    if (hasDownstreamRfq) {
+      if (items.length !== existingItems.length ||
+          items.some(item => item.itemId === null)) {
+        throw fail('Requirement items cannot be added or removed after an RFQ has been created.');
+      }
+      for (const item of items) {
+        const existing = existingById.get(item.itemId);
+        const sameSpecs = (item.specification === null ||
+          item.specification === String(existing.material_specification || '')) &&
+          (item.destination === null ||
+          item.destination === String(existing.delivery_destination || ''));
+        if (Number(existing.line_no) !== item.lineNo ||
+            existing.item_description !== item.itemDescription ||
+            normalizeQuantity(existing.required_qty) !== normalizeQuantity(item.quantity) ||
+            Number(existing.unit_id) !== item.unitId ||
+            Number(existing.resource_id || 0) !== Number(item.resourceId || 0) ||
+            !sameSpecs) {
+          throw fail('Requirement items cannot be changed after an RFQ has been created.');
+        }
       }
     }
 
@@ -1236,9 +1863,7 @@ app.post('/requirements/:id/update', async (req, res) => {
     );
 
     const submittedIdSet = new Set(submittedIds);
-
-    // Delete items removed from the edit form.
-    for (const existingId of existingIds) {
+    for (const existingId of existingById.keys()) {
       if (!submittedIdSet.has(existingId)) {
         await connection.execute(
           `DELETE FROM requirement_items
@@ -1248,8 +1873,6 @@ app.post('/requirements/:id/update', async (req, res) => {
       }
     }
 
-    // Temporarily move line numbers to avoid UNIQUE conflicts
-    // when existing items are reordered.
     await connection.execute(
       `UPDATE requirement_items
        SET line_no = line_no + 1000
@@ -1257,18 +1880,19 @@ app.post('/requirements/:id/update', async (req, res) => {
       [requirementId]
     );
 
-    // Update existing items and insert new items.
     for (const item of items) {
+      let savedItemId = item.itemId;
       if (item.itemId !== null) {
         await connection.execute(
           `UPDATE requirement_items
-           SET line_no = ?,
+           SET line_no = ?, resource_id = ?,
                item_description = ?,
                required_qty = ?,
                unit_id = ?
            WHERE item_id = ? AND requirement_id = ?`,
           [
             item.lineNo,
+            item.resourceId,
             item.itemDescription,
             item.quantity,
             item.unitId,
@@ -1277,18 +1901,52 @@ app.post('/requirements/:id/update', async (req, res) => {
           ]
         );
       } else {
-        await connection.execute(
+        const [insertedItem] = await connection.execute(
           `INSERT INTO requirement_items
-             (requirement_id, line_no, item_description,
-              required_qty, unit_id)
-           VALUES (?, ?, ?, ?, ?)`,
+             (requirement_id, line_no, resource_id,
+              item_description, required_qty, unit_id)
+           VALUES (?, ?, ?, ?, ?, ?)`,
           [
             requirementId,
             item.lineNo,
+            item.resourceId,
             item.itemDescription,
             item.quantity,
             item.unitId
           ]
+        );
+        savedItemId = insertedItem.insertId;
+      }
+
+      const existing = item.itemId === null
+        ? null
+        : existingById.get(item.itemId);
+      const previousSpecification = existing
+        ? existing.material_specification
+        : null;
+      const previousDestination = existing
+        ? existing.delivery_destination
+        : null;
+      const specification = item.specification === null
+        ? previousSpecification
+        : item.specification === '' && previousSpecification === null
+          ? null
+          : item.specification;
+      const destination = item.destination === null
+        ? previousDestination
+        : item.destination === '' && previousDestination === null
+          ? null
+          : item.destination;
+      if (specification || destination ||
+          (existing && Number(existing.has_specification) === 1)) {
+        await connection.execute(
+          `INSERT INTO material_requirement_specs
+           (item_id, material_specification, delivery_destination)
+           VALUES (?, ?, ?)
+           ON DUPLICATE KEY UPDATE
+             material_specification = VALUES(material_specification),
+             delivery_destination = VALUES(delivery_destination)`,
+          [savedItemId, specification, destination]
         );
       }
     }
@@ -1324,7 +1982,7 @@ app.post('/requirements/:id/update', async (req, res) => {
 
 app.post('/requirements/:id/delete', async (req, res) => {
   const requirementId = Number(req.params.id);
-  const companyId = 1; // Demo Contractor
+  const companyId = supplierCompanyId;
 
   if (!Number.isSafeInteger(requirementId) || requirementId < 1) {
     return res.status(400).send('Invalid requirement ID.');
@@ -1870,6 +2528,8 @@ app.post('/quotations/:id/delete', async (req, res) => {
     return res.status(500).send('Could not delete draft quotation.');
   }
 });
+
+app.use('/resources', require('./routes/resources')(db));
 
 app.listen(port, host, () => {
   console.log(`Server running at http://${host}:${port}`);

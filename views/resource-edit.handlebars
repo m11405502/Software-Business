@@ -1,0 +1,40 @@
+<h1>Update Resource</h1>
+<p class="text-muted">Update resource {{resource.resource_id}} for Demo Contractor. Source ID: {{#if resource.source_material_id}}{{resource.source_material_id}}{{else}}Manual{{/if}}</p>
+{{#if error}}<div class="alert alert-danger" role="alert">{{error}}</div>{{/if}}
+{{#if referenced}}<div class="alert alert-info">This resource is used in procurement requirements. Only its description may be changed. Create a new resource for a different specification.</div>{{/if}}
+<form action="/resources/{{resource.resource_id}}/update" method="POST">
+  {{#if referenced}}
+    <input type="hidden" name="category_id" value="{{resource.category_id}}">
+    <input type="hidden" name="classification_id" value="{{resource.classification_id}}">
+    <input type="hidden" name="unit_id" value="{{resource.unit_id}}">
+    <input type="hidden" name="resource_name" value="{{resource.resource_name}}">
+    <div class="mb-3"><label class="form-label" for="locked-name">Resource Name</label><input id="locked-name" class="form-control" readonly value="{{resource.resource_name}}"></div>
+    <div class="mb-3"><label class="form-label">Category / Classification / Unit (read-only)</label><div class="form-control">{{#each categories}}{{#if selected}}{{category_name}}{{/if}}{{/each}} / {{#each classifications}}{{#if selected}}{{classification_name}}{{/if}}{{/each}} / {{#each units}}{{#if selected}}{{unit_code}}{{/if}}{{/each}}</div></div>
+  {{else}}
+    <div class="mb-3"><label for="category" class="form-label">Category *</label>
+      <select id="category" name="category_id" class="form-select" required><option value="">Select category</option>{{#each categories}}<option value="{{category_id}}" {{#if selected}}selected{{/if}}>{{category_name}}</option>{{/each}}</select></div>
+    <div class="mb-3"><label for="classification" class="form-label">Classification *</label>
+      <select id="classification" name="classification_id" class="form-select" required><option value="">Select classification</option>{{#each classifications}}<option value="{{classification_id}}" data-category="{{category_id}}" {{#if selected}}selected{{/if}}>{{classification_name}}</option>{{/each}}</select></div>
+    <div class="mb-3"><label for="resource-name" class="form-label">Resource Name *</label><input id="resource-name" name="resource_name" class="form-control" maxlength="500" required value="{{values.resource_name}}"></div>
+    <div class="mb-3"><label for="unit" class="form-label">Unit of Measurement *</label><select id="unit" name="unit_id" class="form-select" required><option value="">Select unit</option>{{#each units}}<option value="{{unit_id}}" {{#if selected}}selected{{/if}}>{{unit_code}} — {{unit_name}}</option>{{/each}}</select></div>
+  {{/if}}
+  <div class="mb-3"><label for="description" class="form-label">Additional Description</label><textarea id="description" name="description" class="form-control" rows="3" maxlength="2000">{{values.description}}</textarea></div>
+  <a href="/resources?status=all" class="btn btn-secondary">Cancel</a>
+  <button type="submit" class="btn btn-primary">Save Changes</button>
+</form>
+{{#unless referenced}}
+<script>
+(() => {
+  const category = document.getElementById('category');
+  const classification = document.getElementById('classification');
+  function filter() {
+    for (const opt of classification.options) {
+      const hidden = !!opt.value && opt.dataset.category !== category.value;
+      opt.hidden = hidden; opt.disabled = hidden;
+      if (hidden && opt.selected) classification.value = '';
+    }
+  }
+  category.addEventListener('change', filter); filter();
+})();
+</script>
+{{/unless}}

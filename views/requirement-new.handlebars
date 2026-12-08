@@ -1,12 +1,10 @@
-
 <h1>Add Procurement Requirement</h1>
 
 <p class="text-muted">
   Register procurement needs for a construction project.
 </p>
 
-<form action="/requirements" method="POST">
-
+<form action="/requirements" method="POST" id="newRequirementForm">
   <h4>1. Requirement Information</h4>
 
   <div class="mb-3">
@@ -14,144 +12,597 @@
     <select name="project_id" class="form-select" required>
       <option value="">Select Project</option>
       {{#each projects}}
-        <option value="{{project_id}}">
-          {{project_name}}
-        </option>
+        <option value="{{project_id}}">{{project_name}}</option>
       {{/each}}
     </select>
   </div>
 
   <div class="mb-3">
     <label class="form-label">Requirement Title *</label>
-    <input type="text" name="title"
-           class="form-control"
+    <input type="text" name="title" class="form-control"
            maxlength="255" required>
   </div>
 
   <div class="mb-3">
     <label class="form-label">Resource Category *</label>
-    <select name="category_id" class="form-select" required>
+    <select name="category_id" id="requirementCategory"
+            class="form-select" required>
       <option value="">Select Category</option>
       {{#each categories}}
-        <option value="{{category_id}}">
-          {{category_name}}
-        </option>
+        <option value="{{category_id}}">{{category_name}}</option>
       {{/each}}
     </select>
   </div>
 
   <div class="mb-3">
     <label class="form-label">Needed By</label>
-    <input type="date" name="needed_by"
-           class="form-control">
+    <input type="date" name="needed_by" class="form-control">
   </div>
 
   <hr class="my-4">
-
   <h4>2. Requirement Items</h4>
   <p class="text-muted">
-    Add one or more items with quantity and unit.
+    The requirement category is inherited by every item. Choose an active
+    classification and Resource Master item; the unit is filled automatically.
   </p>
 
   <div id="items"></div>
-
   <button type="button" id="add-item"
           class="btn btn-outline-primary mb-4">
     + Add Another Item
   </button>
 
   <hr>
-
-  <a href="/requirements" class="btn btn-secondary">
-    Back to Requirements
-  </a>
-
-  <button type="submit" class="btn btn-primary">
-  Save Requirement
-  </button>
-
+  <a href="/requirements" class="btn btn-secondary">Back to Requirements</a>
+  <button type="submit" class="btn btn-primary">Save Requirement</button>
 </form>
 
 <template id="item-template">
   <div class="item-row border rounded p-3 mb-3">
-
     <div class="d-flex justify-content-between">
       <h5 class="item-title">Requirement Item</h5>
-      <button type="button"
-              class="btn btn-sm btn-outline-danger"
-              data-remove-item>
-        Remove
-      </button>
+      <button type="button" class="btn btn-sm btn-outline-danger"
+              data-remove-item>Remove</button>
+    </div>
+
+    <div class="mb-3">
+      <label class="form-label">Resource Classification *</label>
+      <select name="classification_id[]" class="form-select classification-select" required>
+        <option value="">Select Classification</option>
+      </select>
+    </div>
+
+    <div class="mb-3">
+      <label class="form-label">Resource Name *</label>
+      <div class="resource-combobox position-relative">
+        <div class="input-group">
+          <input type="text" class="form-control resource-input"
+                 role="combobox" aria-autocomplete="list"
+                 aria-expanded="false" placeholder="Search or select a resource"
+                 autocomplete="off" required>
+          <a class="btn btn-outline-secondary quick-add-resource"
+             href="#" target="_blank" rel="noopener"
+             aria-disabled="true" tabindex="-1">+ New Resource</a>
+          <button type="button" class="btn btn-outline-secondary resource-toggle"
+                  aria-label="Show resource options">
+            <span aria-hidden="true">&#9662;</span>
+          </button>
+        </div>
+        <div class="resource-results list-group shadow-sm" role="listbox" hidden></div>
+        <input type="hidden" name="resource_id[]" value="">
+      </div>
     </div>
 
     <div class="mb-3">
       <label class="form-label">Item Description *</label>
-      <input type="text"
-             name="item_description[]"
-             class="form-control"
+      <input type="text" name="item_description[]" class="form-control"
              maxlength="500" required>
     </div>
 
     <div class="row">
       <div class="col-md-6 mb-3">
         <label class="form-label">Required Quantity *</label>
-        <input type="number"
-               name="required_qty[]"
-               class="form-control"
-               min="0.001" step="0.001" required>
+        <input type="number" name="required_qty[]" class="form-control"
+               min="0.01" max="99999999999.99" step="0.01" required>
       </div>
-
       <div class="col-md-6 mb-3">
-        <label class="form-label">Unit *</label>
-        <select name="unit_id[]" class="form-select" required>
-          <option value="">Select Unit</option>
-          {{#each units}}
-            <option value="{{unit_id}}">
-              {{unit_code}} - {{unit_name}}
-            </option>
-          {{/each}}
-        </select>
+        <label class="form-label">Unit (from Resource Master)</label>
+        <input type="text" class="form-control unit-display" readonly>
       </div>
     </div>
 
+    <div class="mb-3">
+      <label class="form-label">Technical Specification</label>
+      <textarea name="material_specification[]" class="form-control"
+                rows="3"></textarea>
+    </div>
+    <div class="mb-3">
+      <label class="form-label">Delivery Destination</label>
+      <input type="text" name="delivery_destination[]" class="form-control"
+             maxlength="500">
+    </div>
   </div>
 </template>
 
+<style>
+  .resource-results {
+    position: absolute;
+    top: calc(100% + 0.125rem);
+    left: 0;
+    right: 0;
+    z-index: 1050;
+    max-height: 16rem;
+    overflow-y: auto;
+    background: #fff;
+  }
+</style>
+
 <script>
+(() => {
   const items = document.getElementById('items');
   const template = document.getElementById('item-template');
+  const category = document.getElementById('requirementCategory');
+  let comboboxCount = 0;
+  let previousCategory = category.value;
+  const quickAddRows = new Set();
 
-  function updateItems() {
-    const rows = [...items.querySelectorAll('.item-row')];
+  function getCombo(row) {
+    return row.querySelector('.resource-combobox');
+  }
 
-    rows.forEach((row, index) => {
-      row.querySelector('.item-title').textContent =
-        `Requirement Item ${index + 1}`;
+  function getResourceInput(row) {
+    return getCombo(row).querySelector('.resource-input');
+  }
 
-      row.querySelector('[data-remove-item]').disabled =
-        rows.length === 1;
+  function getResourceId(row) {
+    return getCombo(row).querySelector('[name="resource_id[]"]');
+  }
+
+  function getClassification(row) {
+    return row.querySelector('.classification-select');
+  }
+
+  function updateQuickAddLink(row) {
+    const link = row.querySelector('.quick-add-resource');
+    const selected = getClassification(row).selectedOptions[0];
+    const enabled = Boolean(category.value && selected && selected.value &&
+      selected.dataset.categoryId === category.value &&
+      selected.dataset.active !== '0');
+    link.classList.toggle('disabled', !enabled);
+    link.setAttribute('aria-disabled', String(!enabled));
+    link.tabIndex = enabled ? 0 : -1;
+    if (enabled) {
+      const query = new URLSearchParams({
+        quick_add: '1',
+        category_id: category.value,
+        classification_id: selected.value
+      });
+      link.href = `/resources/new?${query}`;
+    } else {
+      link.removeAttribute('href');
+    }
+  }
+
+  function invalidateResourceOptions(row) {
+    const combo = getCombo(row);
+    combo._resourceRequestId = (combo._resourceRequestId || 0) + 1;
+    combo._resources = null;
+    combo._resourcesClass = '';
+    combo._loadingResources = null;
+    combo._loadingClassification = '';
+  }
+
+  function closeResults(row) {
+    const combo = getCombo(row);
+    const input = getResourceInput(row);
+    combo.querySelector('.resource-results').hidden = true;
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
+    combo._activeIndex = -1;
+  }
+
+  function addMessage(list, message) {
+    const item = document.createElement('div');
+    item.className = 'list-group-item small text-muted';
+    item.setAttribute('role', 'status');
+    item.textContent = message;
+    list.appendChild(item);
+    list.hidden = false;
+  }
+
+  function resetResource(row) {
+    const combo = getCombo(row);
+    const input = getResourceInput(row);
+    invalidateResourceOptions(row);
+    getResourceId(row).value = '';
+    input.value = '';
+    input.dataset.selectedResourceName = '';
+    input.setCustomValidity('Select a Resource Master item from the results.');
+    row.querySelector('.unit-display').value = '';
+    combo.querySelector('.resource-results').replaceChildren();
+    closeResults(row);
+  }
+
+  function initializeCombobox(row) {
+    const combo = getCombo(row);
+    const input = getResourceInput(row);
+    const list = combo.querySelector('.resource-results');
+    comboboxCount += 1;
+    input.id = `requirement-resource-${comboboxCount}`;
+    list.id = `${input.id}-options`;
+    input.setAttribute('aria-controls', list.id);
+    input.setAttribute('aria-haspopup', 'listbox');
+    combo.closest('.mb-3').querySelector('label').htmlFor = input.id;
+    input.setCustomValidity('Select a Resource Master item from the results.');
+    combo._resources = null;
+    combo._resourcesClass = '';
+  }
+
+  function renderResults(row, query = '') {
+    const combo = getCombo(row);
+    const input = getResourceInput(row);
+    const list = combo.querySelector('.resource-results');
+    const selectedClassification = getClassification(row).value;
+    const resourceId = getResourceId(row).value;
+    const allowInactiveExisting =
+      resourceId &&
+      resourceId === combo.dataset.initialResourceId &&
+      combo.dataset.initialResourceActive === '0' &&
+      selectedClassification === combo.dataset.initialClassificationId;
+    const normalizedQuery = query.toLocaleLowerCase();
+    const matches = (combo._resources || []).filter(resource =>
+      (resource.isActive || (allowInactiveExisting &&
+        String(resource.resource_id) === resourceId)) &&
+      resource.resource_name.toLocaleLowerCase().includes(normalizedQuery)
+    );
+
+    list.replaceChildren();
+    combo._visibleResources = matches;
+    combo._activeIndex = -1;
+
+    if (!selectedClassification) {
+      addMessage(list, 'Choose a classification to see resources.');
+    } else if (matches.length === 0) {
+      addMessage(list, 'No matching resources found.');
+    } else {
+      matches.forEach((resource, index) => {
+        const option = document.createElement('button');
+        const inactive = !resource.isActive;
+        option.type = 'button';
+        option.id = `${list.id}-option-${index}`;
+        option.className = 'list-group-item list-group-item-action text-start text-wrap';
+        option.setAttribute('role', 'option');
+        option.setAttribute('aria-selected',
+          String(String(resource.resource_id) === resourceId));
+        option.textContent = `${resource.resource_name}${inactive ? ' (inactive - existing link)' : ''}`;
+        option.addEventListener('mousedown', event => event.preventDefault());
+        option.addEventListener('click', () => selectResource(row, resource));
+        list.appendChild(option);
+      });
+    }
+
+    list.hidden = false;
+    input.setAttribute('aria-expanded', 'true');
+    input.removeAttribute('aria-activedescendant');
+  }
+
+  function setActiveOption(row, index) {
+    const combo = getCombo(row);
+    const list = combo.querySelector('.resource-results');
+    const options = list.querySelectorAll('[role="option"]');
+    if (!options.length) return;
+    const activeIndex = Math.max(0, Math.min(index, options.length - 1));
+    combo._activeIndex = activeIndex;
+    options.forEach((option, optionIndex) => {
+      option.classList.toggle('active', optionIndex === activeIndex);
+    });
+    const active = options[activeIndex];
+    getResourceInput(row).setAttribute('aria-activedescendant', active.id);
+    active.scrollIntoView({ block: 'nearest' });
+  }
+
+  function selectResource(row, resource) {
+    const input = getResourceInput(row);
+    const resourceId = getResourceId(row);
+    resourceId.value = resource.resource_id;
+    input.value = resource.resource_name;
+    input.dataset.selectedResourceName = resource.resource_name;
+    input.setCustomValidity('');
+    row.querySelector('.unit-display').value = resource.unit_code || '';
+
+    const description = row.querySelector('[name="item_description[]"]');
+    if (!description.value || description.value === row.dataset.autoDescription) {
+      description.value = resource.resource_name;
+    }
+    row.dataset.autoDescription = resource.resource_name;
+    closeResults(row);
+  }
+
+  async function loadResources(row, clearSelection = false) {
+    const combo = getCombo(row);
+    const selectedCategory = category.value;
+    const selectedClassification = getClassification(row).value;
+    if (clearSelection) resetResource(row);
+    if (!selectedCategory || !selectedClassification) {
+      combo._resources = [];
+      combo._resourcesClass = '';
+      return;
+    }
+    if (combo._resourcesClass === selectedClassification) return;
+    if (combo._loadingResources &&
+        combo._loadingClassification === selectedClassification) {
+      return combo._loadingResources;
+    }
+
+    const query = new URLSearchParams({
+      category_id: selectedCategory,
+      classification_id: selectedClassification
+    });
+    const requestId = (combo._resourceRequestId || 0) + 1;
+    combo._resourceRequestId = requestId;
+    const loading = fetch(`/requirements/resource-options?${query}`)
+      .then(response => {
+        if (!response.ok) throw new Error('Could not load resources.');
+        return response.json();
+      })
+      .then(data => {
+        if (requestId !== combo._resourceRequestId ||
+            category.value !== selectedCategory ||
+            getClassification(row).value !== selectedClassification) return;
+        combo._resources = data.resources.map(resource => ({
+          ...resource,
+          isActive: true
+        }));
+        combo._resourcesClass = selectedClassification;
+      })
+      .finally(() => {
+        if (combo._loadingResources === loading) {
+          combo._loadingResources = null;
+          combo._loadingClassification = '';
+        }
+      });
+    combo._loadingResources = loading;
+    combo._loadingClassification = selectedClassification;
+    return loading;
+  }
+
+  async function openResults(row, showAll = false) {
+    const input = getResourceInput(row);
+    await loadResources(row);
+    const query = showAll ? '' : input.value;
+    renderResults(row, query);
+  }
+
+  function updateResourceInput(row) {
+    const input = getResourceInput(row);
+    const resourceId = getResourceId(row);
+    if (resourceId.value &&
+        input.value !== input.dataset.selectedResourceName) {
+      resourceId.value = '';
+      input.dataset.selectedResourceName = '';
+      row.querySelector('.unit-display').value = '';
+    }
+    input.setCustomValidity(resourceId.value
+      ? ''
+      : 'Select a Resource Master item from the results.');
+    openResults(row).catch(error => {
+      console.error(error);
+      addMessage(getCombo(row).querySelector('.resource-results'), error.message);
     });
   }
 
-  document.getElementById('add-item').addEventListener(
-    'click', () => {
-      if (items.querySelectorAll('.item-row').length >= 30) {
-        alert('Maximum 30 items allowed.');
+  async function loadClassifications(row) {
+    const selectedCategory = category.value;
+    const select = getClassification(row);
+    const requestId = (select._classificationRequestId || 0) + 1;
+    select._classificationRequestId = requestId;
+    select.replaceChildren(new Option('Select Classification', ''));
+    select.disabled = !selectedCategory;
+    resetResource(row);
+    updateQuickAddLink(row);
+    if (!selectedCategory) return;
+
+    const response = await fetch(
+      `/requirements/resource-options?category_id=${encodeURIComponent(selectedCategory)}`
+    );
+    if (!response.ok) throw new Error('Could not load classifications.');
+    const data = await response.json();
+    if (requestId !== select._classificationRequestId ||
+        category.value !== selectedCategory) return;
+    data.classifications.forEach(item => {
+      const option = new Option(item.classification_name, item.classification_id);
+      option.dataset.categoryId = selectedCategory;
+      option.dataset.active = '1';
+      select.add(option);
+    });
+    select.disabled = data.classifications.length === 0;
+    select.dataset.previousClassificationId = '';
+    updateQuickAddLink(row);
+  }
+
+  function hasResourceEntry(row) {
+    return Boolean(getResourceId(row).value ||
+      getResourceInput(row).value.trim());
+  }
+
+  function refreshQuickAddResources() {
+    const rows = [...quickAddRows];
+    rows.forEach(row => {
+      if (!row.isConnected) {
+        quickAddRows.delete(row);
         return;
       }
+      invalidateResourceOptions(row);
+      loadResources(row).catch(error => {
+        console.error(error);
+        addMessage(getCombo(row).querySelector('.resource-results'), error.message);
+      });
+    });
+  }
 
-      items.appendChild(template.content.cloneNode(true));
-      updateItems();
+  function updateRows() {
+    const rows = [...items.querySelectorAll('.item-row')];
+    rows.forEach((row, index) => {
+      row.querySelector('.item-title').textContent =
+        `Requirement Item ${index + 1}`;
+      row.querySelector('[data-remove-item]').disabled = rows.length === 1;
+    });
+  }
+
+  category.addEventListener('change', () => {
+    const hasSelections = [...items.querySelectorAll('.item-row')].some(row =>
+      getClassification(row).value || hasResourceEntry(row)
+    );
+    if (hasSelections && !window.confirm(
+      'Changing the category clears item classifications and Resource Master selections. Descriptions, quantities and specifications will be kept. Continue?'
+    )) {
+      category.value = previousCategory;
+      return;
     }
-  );
+    previousCategory = category.value;
+    items.querySelectorAll('.item-row').forEach(row => {
+      loadClassifications(row).catch(error => {
+        console.error(error);
+        alert(error.message);
+      });
+    });
+  });
+
+  items.addEventListener('change', event => {
+    const row = event.target.closest('.item-row');
+    if (!row || !event.target.matches('.classification-select')) return;
+    const select = getClassification(row);
+    const previousId = select.dataset.previousClassificationId || '';
+    if (hasResourceEntry(row) && !window.confirm(
+      'Changing the classification clears this item’s Resource Master selection. Its description, quantity and specifications will be kept. Continue?'
+    )) {
+      select.value = previousId;
+      return;
+    }
+    select.dataset.previousClassificationId = select.value;
+    loadResources(row, true).catch(error => {
+      console.error(error);
+      alert(error.message);
+    });
+    updateQuickAddLink(row);
+  });
+
+  window.addEventListener('focus', refreshQuickAddResources);
+
+  items.addEventListener('input', event => {
+    if (!event.target.matches('.resource-input')) return;
+    updateResourceInput(event.target.closest('.item-row'));
+  });
+
+  items.addEventListener('focusin', event => {
+    if (!event.target.matches('.resource-input')) return;
+    const row = event.target.closest('.item-row');
+    openResults(row).catch(error => {
+      console.error(error);
+      addMessage(getCombo(row).querySelector('.resource-results'), error.message);
+    });
+  });
+
+  items.addEventListener('click', event => {
+    const row = event.target.closest('.item-row');
+    if (!row) return;
+    const quickAddLink = event.target.closest('.quick-add-resource');
+    if (quickAddLink) {
+      if (quickAddLink.getAttribute('aria-disabled') === 'true') {
+        event.preventDefault();
+      } else {
+        quickAddRows.add(row);
+      }
+      return;
+    }
+    if (!event.target.closest('.resource-toggle')) return;
+    const list = getCombo(row).querySelector('.resource-results');
+    if (list.hidden) {
+      openResults(row, true).catch(error => {
+        console.error(error);
+        addMessage(list, error.message);
+      });
+    } else {
+      closeResults(row);
+    }
+  });
+
+  items.addEventListener('keydown', event => {
+    const input = event.target.closest('.resource-input');
+    if (!input) return;
+    const row = input.closest('.item-row');
+    const combo = getCombo(row);
+    const list = combo.querySelector('.resource-results');
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (list.hidden) {
+        openResults(row, true).then(() => setActiveOption(row, 0));
+      } else {
+        setActiveOption(row, combo._activeIndex +
+          (event.key === 'ArrowDown' ? 1 : -1));
+      }
+    } else if (event.key === 'Enter' && !list.hidden) {
+      const options = combo._visibleResources || [];
+      if (combo._activeIndex >= 0) {
+        event.preventDefault();
+        selectResource(row, options[combo._activeIndex]);
+      } else if (options.length === 1) {
+        event.preventDefault();
+        selectResource(row, options[0]);
+      } else if (options.length > 1) {
+        event.preventDefault();
+        setActiveOption(row, 0);
+      }
+    } else if (event.key === 'Escape') {
+      closeResults(row);
+    } else if (event.key === 'Tab') {
+      closeResults(row);
+    }
+  });
+
+  document.addEventListener('click', event => {
+    items.querySelectorAll('.item-row').forEach(row => {
+      if (!getCombo(row).contains(event.target)) closeResults(row);
+    });
+  });
+
+  document.getElementById('newRequirementForm').addEventListener('submit', event => {
+    for (const row of items.querySelectorAll('.item-row')) {
+      const input = getResourceInput(row);
+      if (!getResourceId(row).value ||
+          input.value !== input.dataset.selectedResourceName) {
+        input.setCustomValidity('Select a Resource Master item from the results.');
+        input.reportValidity();
+        input.focus();
+        event.preventDefault();
+        return;
+      }
+    }
+  });
+
+  document.getElementById('add-item').addEventListener('click', () => {
+    if (items.querySelectorAll('.item-row').length >= 30) {
+      alert('Maximum 30 items allowed.');
+      return;
+    }
+    const fragment = template.content.cloneNode(true);
+    const row = fragment.querySelector('.item-row');
+    items.appendChild(fragment);
+    initializeCombobox(row);
+    loadClassifications(row).catch(error => {
+      console.error(error);
+      alert(error.message);
+    });
+    updateRows();
+  });
 
   items.addEventListener('click', event => {
     const button = event.target.closest('[data-remove-item]');
-    if (!button) return;
-
+    if (!button || !button.matches('[data-remove-item]')) return;
     button.closest('.item-row').remove();
-    updateItems();
+    updateRows();
   });
 
   document.getElementById('add-item').click();
+})();
 </script>
