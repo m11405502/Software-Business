@@ -60,7 +60,7 @@ const groupSupplierClassifications = (
 };
 
 app.get('/', (req, res) => {
-  res.send('Software Business - Express is running.');
+  res.render('landing', { landingPage: true });
 });
 
 app.get('/categories', async (req, res) => {
