@@ -2293,7 +2293,15 @@ app.post('/rfqs/:id/update', async (req, res) => {
       [title, deadline, rfqId, companyId]
     );
 
-    await connection.execute(`DELETE FROM rfq_invitations WHERE rfq_id = ?`, [rfqId]);
+    const [existingInvs] = await connection.execute(
+      `SELECT invitation_id, provider_id FROM rfq_invitations WHERE rfq_id = ?`,
+      [rfqId]
+    );
+    const existingByProvider = new Map(
+      existingInvs.map(row => [Number(row.provider_id), Number(row.invitation_id)])
+    );
+    const nextProviderSet = new Set(providerIds);
+
     for (const providerId of providerIds) {
       const [provs] = await connection.execute(
         `SELECT provider_id FROM providers WHERE provider_id = ? AND company_id = ?`,
@@ -2303,10 +2311,21 @@ app.post('/rfqs/:id/update', async (req, res) => {
         await connection.rollback();
         return res.status(400).send('Invalid supplier selected.');
       }
-      await connection.execute(
-        `INSERT INTO rfq_invitations (rfq_id, provider_id) VALUES (?, ?)`,
-        [rfqId, providerId]
-      );
+      if (!existingByProvider.has(providerId)) {
+        await connection.execute(
+          `INSERT INTO rfq_invitations (rfq_id, provider_id) VALUES (?, ?)`,
+          [rfqId, providerId]
+        );
+      }
+    }
+
+    for (const [oldProviderId, invitationId] of existingByProvider.entries()) {
+      if (!nextProviderSet.has(oldProviderId)) {
+        await connection.execute(
+          `DELETE FROM rfq_invitations WHERE invitation_id = ? AND rfq_id = ?`,
+          [invitationId, rfqId]
+        );
+      }
     }
 
     await connection.commit();
