@@ -208,6 +208,11 @@
 
       <div class="collapse navbar-collapse" id="mainNavbar">
         <ul class="navbar-nav ms-auto">
+          {{#if contractorAuthenticated}}
+          <li class="nav-item">
+            <a class="nav-link" href="/contractor/dashboard">Dashboard</a>
+          </li>
+          {{/if}}
           <li class="nav-item">
             <a class="nav-link" href="/resources">Resource Master</a>
           </li>
@@ -223,6 +228,13 @@
           <li class="nav-item">
             <a class="nav-link" href="/quotations">Draft Quotations</a>
           </li>
+          {{#if contractorAuthenticated}}
+          <li class="nav-item">
+            <form method="POST" action="/contractor/logout" class="m-0">
+              <button class="nav-link border-0 bg-transparent" type="submit">Log out</button>
+            </form>
+          </li>
+          {{/if}}
         </ul>
       </div>
       {{/unless}}

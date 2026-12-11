@@ -4,7 +4,7 @@
   "description": "Software Engineering in Construction Information Systems  \r **Project:** Web-Based Collaboration and Decision-Support for Construction Suppliers  \r **Team members:** Sesmiwati Binti Yusmadi Yusuf (SY) and Hsu, Yung-Tang (HY)",
   "main": "app.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node --test",
     "start": "node --env-file=.env app.js"
   },
   "repository": {

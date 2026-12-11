@@ -1,0 +1,50 @@
+<section class="row justify-content-center" aria-labelledby="contractor-login-title">
+  <div class="col-12 col-md-8 col-lg-5">
+    <div class="card capability-card">
+      <div class="card-body p-4">
+        <div class="landing-eyebrow text-success mb-2">Contractor workspace</div>
+        <h1 class="h3 fw-bold mb-3" id="contractor-login-title">Contractor Login</h1>
+        <p class="text-secondary">
+          Sign in with an active contractor account and project assignment.
+        </p>
+
+        {{#if loginError}}
+        <div class="alert alert-danger" role="alert">
+          Login failed. Check your credentials and contractor access.
+        </div>
+        {{/if}}
+        {{#if loginUnavailable}}
+        <div class="alert alert-warning" role="alert">
+          Contractor login is temporarily unavailable. Please try again later.
+        </div>
+        {{/if}}
+
+        <form method="POST" action="/contractor/login">
+          <div class="mb-3">
+            <label for="email" class="form-label">Email</label>
+            <input
+              class="form-control"
+              id="email"
+              name="email"
+              type="email"
+              maxlength="255"
+              autocomplete="username"
+              required>
+          </div>
+          <div class="mb-3">
+            <label for="password" class="form-label">Password</label>
+            <input
+              class="form-control"
+              id="password"
+              name="password"
+              type="password"
+              autocomplete="current-password"
+              required>
+          </div>
+          <button class="btn btn-primary w-100" type="submit">Sign in</button>
+        </form>
+        <a class="btn btn-link mt-3 px-0" href="/">Return to home</a>
+      </div>
+    </div>
+  </div>
+</section>

@@ -1,5 +1,5 @@
 <h1>Update Resource</h1>
-<p class="text-muted">Update resource {{resource.resource_id}} for Demo Contractor. Source ID: {{#if resource.source_material_id}}{{resource.source_material_id}}{{else}}Manual{{/if}}</p>
+<p class="text-muted">Update resource {{resource.resource_id}} for {{contractor.companyName}}. Source ID: {{#if resource.source_material_id}}{{resource.source_material_id}}{{else}}Manual{{/if}}</p>
 {{#if error}}<div class="alert alert-danger" role="alert">{{error}}</div>{{/if}}
 {{#if referenced}}<div class="alert alert-info">This resource is used in procurement requirements. Only its description may be changed. Create a new resource for a different specification.</div>{{/if}}
 <form action="/resources/{{resource.resource_id}}/update" method="POST">
