@@ -1,0 +1,145 @@
+<header class="d-flex flex-column flex-md-row justify-content-between align-items-md-end gap-3 mb-4">
+  <div>
+    <div class="landing-eyebrow text-success mb-2">Contractor workspace</div>
+    <h1 class="h2 fw-bold mb-1">Contractor Dashboard</h1>
+    <p class="text-secondary mb-0">Procurement overview and module shortcuts.</p>
+  </div>
+</header>
+
+<section class="card capability-card mb-4" aria-labelledby="company-identity-title">
+  <div class="card-body d-flex flex-column flex-md-row justify-content-between gap-3 p-4">
+    <div>
+      <h2 class="h5 fw-bold mb-1" id="company-identity-title">Company workspace</h2>
+      <p class="text-secondary mb-0">Authenticated company</p>
+    </div>
+    <div class="text-md-end">
+      <div class="small text-secondary">Company name</div>
+      <div class="dashboard-company-name fs-5">
+        {{#if company.company_name}}{{company.company_name}}{{else}}—{{/if}}
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="mb-5" aria-labelledby="dashboard-summary-title">
+  <div class="d-flex justify-content-between align-items-end mb-3">
+    <h2 class="h4 fw-bold mb-0" id="dashboard-summary-title">Summary</h2>
+    <span class="small text-secondary">Company-scoped data</span>
+  </div>
+  <div class="row g-3">
+    <div class="col-12 col-sm-6 col-xl-3">
+      <article class="card capability-card h-100">
+        <div class="card-body p-4">
+          <div class="small text-secondary mb-2">Active Resources</div>
+          <div class="display-6 fw-bold text-primary">
+            {{#if summaryCounts.activeResources includeZero=true}}{{summaryCounts.activeResources}}{{else}}—{{/if}}
+          </div>
+        </div>
+      </article>
+    </div>
+    <div class="col-12 col-sm-6 col-xl-3">
+      <article class="card capability-card h-100">
+        <div class="card-body p-4">
+          <div class="small text-secondary mb-2">Registered Suppliers</div>
+          <div class="display-6 fw-bold text-primary">
+            {{#if summaryCounts.registeredSuppliers includeZero=true}}{{summaryCounts.registeredSuppliers}}{{else}}—{{/if}}
+          </div>
+        </div>
+      </article>
+    </div>
+    <div class="col-12 col-sm-6 col-xl-3">
+      <article class="card capability-card h-100">
+        <div class="card-body p-4">
+          <div class="small text-secondary mb-2">Procurement Requirements</div>
+          <div class="display-6 fw-bold text-primary">
+            {{#if summaryCounts.procurementRequirements includeZero=true}}{{summaryCounts.procurementRequirements}}{{else}}—{{/if}}
+          </div>
+        </div>
+      </article>
+    </div>
+    <div class="col-12 col-sm-6 col-xl-3">
+      <article class="card capability-card h-100">
+        <div class="card-body p-4">
+          <div class="small text-secondary mb-2">RFQs</div>
+          <div class="display-6 fw-bold text-primary">
+            {{#if summaryCounts.rfqs includeZero=true}}{{summaryCounts.rfqs}}{{else}}—{{/if}}
+          </div>
+        </div>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section class="mb-5" aria-labelledby="procurement-workflow-title">
+  <div class="mb-3">
+    <h2 class="h4 fw-bold mb-1" id="procurement-workflow-title">Procurement Workflow</h2>
+    <p class="text-secondary mb-0">
+      Existing modules and planned capabilities are identified separately.
+    </p>
+  </div>
+  <div class="row g-3">
+    <div class="col-12 col-md-6 col-xl-4">
+      <article class="dashboard-workflow-step is-current">
+        <span class="badge text-bg-success mb-2">Existing module</span>
+        <h3 class="h6 fw-bold">Resource Sourcing</h3>
+        <p class="small text-secondary mb-0">Resource Master module.</p>
+      </article>
+    </div>
+    <div class="col-12 col-md-6 col-xl-4">
+      <article class="dashboard-workflow-step is-current">
+        <span class="badge text-bg-success mb-2">Existing module</span>
+        <h3 class="h6 fw-bold">Procurement Requirements</h3>
+        <p class="small text-secondary mb-0">Requirement management module.</p>
+      </article>
+    </div>
+    <div class="col-12 col-md-6 col-xl-4">
+      <article class="dashboard-workflow-step is-current">
+        <span class="badge text-bg-success mb-2">Draft module</span>
+        <h3 class="h6 fw-bold">Request for Quotation</h3>
+        <p class="small text-secondary mb-0">RFQ drafting module; supplier issue and response are not implemented.</p>
+      </article>
+    </div>
+    <div class="col-12 col-md-6 col-xl-4">
+      <article class="dashboard-workflow-step">
+        <span class="badge text-bg-secondary mb-2">Planned</span>
+        <h3 class="h6 fw-bold">Quotation Evaluation</h3>
+        <p class="small text-secondary mb-0">Not yet implemented.</p>
+      </article>
+    </div>
+    <div class="col-12 col-md-6 col-xl-4">
+      <article class="dashboard-workflow-step">
+        <span class="badge text-bg-secondary mb-2">Planned</span>
+        <h3 class="h6 fw-bold">Supplier Award</h3>
+        <p class="small text-secondary mb-0">Not yet implemented.</p>
+      </article>
+    </div>
+    <div class="col-12 col-md-6 col-xl-4">
+      <article class="dashboard-workflow-step">
+        <span class="badge text-bg-secondary mb-2">Planned</span>
+        <h3 class="h6 fw-bold">Supplier Performance</h3>
+        <p class="small text-secondary mb-0">Not yet implemented.</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section aria-labelledby="quick-access-title">
+  <h2 class="h4 fw-bold mb-3" id="quick-access-title">Quick Access</h2>
+  <div class="row g-3">
+    <div class="col-12 col-sm-6 col-lg">
+      <a class="btn btn-outline-primary btn-lg w-100 h-100" href="/resources">Resource Master</a>
+    </div>
+    <div class="col-12 col-sm-6 col-lg">
+      <a class="btn btn-outline-primary btn-lg w-100 h-100" href="/suppliers">Supplier Registry</a>
+    </div>
+    <div class="col-12 col-sm-6 col-lg">
+      <a class="btn btn-outline-primary btn-lg w-100 h-100" href="/requirements">Requirements</a>
+    </div>
+    <div class="col-12 col-sm-6 col-lg">
+      <a class="btn btn-outline-primary btn-lg w-100 h-100" href="/rfqs">Draft RFQs</a>
+    </div>
+    <div class="col-12 col-sm-6 col-lg">
+      <a class="btn btn-outline-primary btn-lg w-100 h-100" href="/quotations">Quotations</a>
+    </div>
+  </div>
+</section>

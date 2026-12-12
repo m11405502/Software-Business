@@ -1,8 +1,5 @@
 const express = require('express');
 
-// MVP scope, matching the existing application. Replace with authenticated
-// company context and role checks before deploying beyond the local demo.
-const COMPANY_ID = 1;
 const PAGE_SIZE = 20;
 const positiveId = value => typeof value === 'string' && /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : null;
 const text = value => typeof value === 'string' ? value.trim() : '';
@@ -10,12 +7,13 @@ const text = value => typeof value === 'string' ? value.trim() : '';
 module.exports = function resourceRoutes(db) {
   const router = express.Router();
 
-  async function options() {
+  async function options(req) {
     const [[categories], [classifications], [units]] = await Promise.all([
       db.execute('SELECT category_id, category_name FROM resource_categories ORDER BY category_id'),
       db.execute(`SELECT classification_id, category_id, classification_name
         FROM resource_classifications WHERE company_id = ? AND is_active = 1
-        ORDER BY classification_name, classification_id`, [COMPANY_ID]),
+        ORDER BY classification_name, classification_id`,
+        [req.contractor.companyId]),
       db.execute('SELECT unit_id, unit_code, unit_name FROM units ORDER BY unit_code')
     ]);
     return { categories, classifications, units };
@@ -26,9 +24,9 @@ module.exports = function resourceRoutes(db) {
   }
 
   async function renderNew(
-    res, values = {}, error = '', status = 200, quickAdd = false
+    res, req, values = {}, error = '', status = 200, quickAdd = false
   ) {
-    const data = await options();
+    const data = await options(req);
     return res.status(status).render('resource-new', {
       categories: marked(data.categories, 'category_id', values.category_id),
       classifications: marked(data.classifications, 'classification_id', values.classification_id),
@@ -44,9 +42,9 @@ module.exports = function resourceRoutes(db) {
       const classificationId = positiveId(req.query.classification);
       const status = ['active', 'inactive', 'all'].includes(req.query.status) ? req.query.status : 'active';
       const requestedPage = positiveId(req.query.page) || 1;
-      const data = await options();
+      const data = await options(req);
       const where = ['r.company_id = ?'];
-      const params = [COMPANY_ID];
+      const params = [req.contractor.companyId];
       if (q) { where.push('(LOCATE(?, r.resource_name) > 0 OR LOCATE(?, COALESCE(r.source_material_id, \'\')) > 0)'); params.push(q, q); }
       if (categoryId) { where.push('c.category_id = ?'); params.push(categoryId); }
       if (classificationId) { where.push('c.classification_id = ?'); params.push(classificationId); }
@@ -71,7 +69,8 @@ module.exports = function resourceRoutes(db) {
         FROM resource_categories rc LEFT JOIN resource_classifications c
         ON c.category_id = rc.category_id AND c.company_id = ? AND c.is_active = 1
         LEFT JOIN resources r ON r.classification_id = c.classification_id AND r.company_id = c.company_id AND r.is_active = 1
-        GROUP BY rc.category_id, rc.category_name ORDER BY rc.category_id`, [COMPANY_ID]);
+        GROUP BY rc.category_id, rc.category_name ORDER BY rc.category_id`,
+        [req.contractor.companyId]);
       function pageUrl(p) {
         const query = new URLSearchParams({ q, status, page: String(p) });
         if (categoryId) query.set('category', String(categoryId));
@@ -100,7 +99,7 @@ module.exports = function resourceRoutes(db) {
   router.get('/new', async (req, res) => {
     const quickAdd = req.query.quick_add === '1';
     try {
-      if (!quickAdd) return await renderNew(res);
+      if (!quickAdd) return await renderNew(res, req);
 
       const categoryId = positiveId(req.query.category_id);
       const classificationId = positiveId(req.query.classification_id);
@@ -113,7 +112,7 @@ module.exports = function resourceRoutes(db) {
          FROM resource_classifications
          WHERE classification_id = ? AND company_id = ?
            AND category_id = ? AND is_active = 1`,
-        [classificationId, COMPANY_ID, categoryId]
+        [classificationId, req.contractor.companyId, categoryId]
       );
       if (classifications.length === 0) {
         return res.status(400).send(
@@ -128,7 +127,7 @@ module.exports = function resourceRoutes(db) {
         quick_add_category_id: String(categoryId),
         quick_add_classification_id: String(classificationId)
       };
-      return await renderNew(res, values, '', 200, true);
+      return await renderNew(res, req, values, '', 200, true);
     } catch (error) {
       console.error('Resource form error:', error.code || error.name);
       return res.status(500).send('Could not load resource form.');
@@ -156,7 +155,7 @@ module.exports = function resourceRoutes(db) {
     try {
       if (!categoryId || !unitId || !values.resource_name || length(values.resource_name) > 500 || length(values.description) > 2000 || length(values.new_classification) > 150 || (values.classification_id && !classificationId) || Boolean(classificationId) === Boolean(values.new_classification)) {
         return await renderNew(
-          res, values,
+          res, req, values,
           'Select a category and unit, enter a resource name, and choose either an existing or a new classification.',
           400, quickAdd
         );
@@ -167,7 +166,7 @@ module.exports = function resourceRoutes(db) {
            classificationId !== quickAddClassificationId ||
            values.new_classification)) {
         return await renderNew(
-          res, values,
+          res, req, values,
           'Quick Add must use the category and classification selected in the requirement.',
           400, true
         );
@@ -181,17 +180,20 @@ module.exports = function resourceRoutes(db) {
         formError = 'Category or unit is not available.';
       } else if (classificationId) {
         const [rows] = await connection.execute(`SELECT classification_id FROM resource_classifications
-          WHERE classification_id = ? AND company_id = ? AND category_id = ? AND is_active = 1 FOR UPDATE`, [classificationId, COMPANY_ID, categoryId]);
+          WHERE classification_id = ? AND company_id = ? AND category_id = ? AND is_active = 1 FOR UPDATE`,
+          [classificationId, req.contractor.companyId, categoryId]);
         if (!rows.length) formError = 'Choose an active classification in the selected category.';
       } else {
         const [rows] = await connection.execute(`SELECT classification_id, is_active FROM resource_classifications
-          WHERE company_id = ? AND category_id = ? AND classification_name = ? FOR UPDATE`, [COMPANY_ID, categoryId, values.new_classification]);
+          WHERE company_id = ? AND category_id = ? AND classification_name = ? FOR UPDATE`,
+          [req.contractor.companyId, categoryId, values.new_classification]);
         if (rows.length) {
           if (Number(rows[0].is_active) !== 1) formError = 'That classification is inactive. Contact the catalogue administrator.';
           else chosenId = rows[0].classification_id;
         } else {
           const [result] = await connection.execute(`INSERT INTO resource_classifications
-            (company_id, category_id, classification_name) VALUES (?, ?, ?)`, [COMPANY_ID, categoryId, values.new_classification]);
+            (company_id, category_id, classification_name) VALUES (?, ?, ?)`,
+            [req.contractor.companyId, categoryId, values.new_classification]);
           chosenId = result.insertId;
         }
       }
@@ -199,7 +201,8 @@ module.exports = function resourceRoutes(db) {
         // source_material_id is NULL for manually created records.
         await connection.execute(`INSERT INTO resources
           (company_id, classification_id, unit_id, resource_name, description)
-          VALUES (?, ?, ?, ?, ?)`, [COMPANY_ID, chosenId, unitId, values.resource_name, values.description || null]);
+          VALUES (?, ?, ?, ?, ?)`,
+          [req.contractor.companyId, chosenId, unitId, values.resource_name, values.description || null]);
         await connection.commit();
         return res.redirect(303, '/resources?saved=1');
       }
@@ -217,19 +220,19 @@ module.exports = function resourceRoutes(db) {
     } finally {
       if (connection) connection.release();
     }
-    try { return await renderNew(res, values, formError, status, quickAdd); }
+    try { return await renderNew(res, req, values, formError, status, quickAdd); }
     catch (error) { console.error('Resource form error:', error.code || error.name); return res.status(500).send('Could not load resource form.'); }
   });
 
 
-  async function findResource(id, connection = db, lock = false) {
+  async function findResource(id, req, connection = db, lock = false) {
     const [rows] = await connection.execute(`SELECT r.resource_id, r.resource_name,
       r.description, r.source_material_id, r.unit_id, r.classification_id,
       c.category_id, r.is_active, c.is_active AS classification_active
       FROM resources r JOIN resource_classifications c
         ON c.classification_id = r.classification_id AND c.company_id = r.company_id
       WHERE r.resource_id = ? AND r.company_id = ?${lock ? ' FOR UPDATE' : ''}`,
-      [id, COMPANY_ID]);
+      [id, req.contractor.companyId]);
     return rows[0];
   }
 
@@ -239,8 +242,10 @@ module.exports = function resourceRoutes(db) {
     return rows.length > 0;
   }
 
-  async function renderEdit(res, resource, values, error = '', status = 200) {
-    const data = await options();
+  async function renderEdit(
+    res, req, resource, values, error = '', status = 200
+  ) {
+    const data = await options(req);
     const referenced = await isReferenced(resource.resource_id);
     if (referenced) values = { ...resource, description: values.description };
     // Preserve the current classification in the form even if it is inactive.
@@ -248,7 +253,7 @@ module.exports = function resourceRoutes(db) {
       const [rows] = await db.execute(`SELECT classification_id, category_id,
         CONCAT(classification_name, ' (inactive)') AS classification_name
         FROM resource_classifications WHERE classification_id = ? AND company_id = ?`,
-        [resource.classification_id, COMPANY_ID]);
+        [resource.classification_id, req.contractor.companyId]);
       data.classifications.push(...rows);
     }
     return res.status(status).render('resource-edit', {
@@ -262,9 +267,9 @@ module.exports = function resourceRoutes(db) {
   router.get('/:id/edit', async (req, res) => {
     try {
       const id = positiveId(req.params.id);
-      const resource = id && await findResource(id);
+      const resource = id && await findResource(id, req);
       if (!resource) return res.status(404).send('Resource not found.');
-      return await renderEdit(res, resource, resource);
+      return await renderEdit(res, req, resource, resource);
     } catch (error) {
       console.error('Resource edit error:', error.code || error.name);
       return res.status(500).send('Could not load resource.');
@@ -283,7 +288,7 @@ module.exports = function resourceRoutes(db) {
     try {
       connection = await db.getConnection();
       await connection.beginTransaction();
-      resource = await findResource(id, connection, true);
+      resource = await findResource(id, req, connection, true);
       if (!resource) { await connection.rollback(); return res.status(404).send('Resource not found.'); }
       const referenced = await isReferenced(id, connection);
       const changed = String(resource.category_id) !== String(categoryId) ||
@@ -298,14 +303,14 @@ module.exports = function resourceRoutes(db) {
       } else {
         const [classes] = await connection.execute(`SELECT classification_id, is_active
           FROM resource_classifications WHERE company_id = ? AND classification_id = ? AND category_id = ? FOR UPDATE`,
-          [COMPANY_ID, classificationId, categoryId]);
+          [req.contractor.companyId, classificationId, categoryId]);
         const [units] = await connection.execute('SELECT unit_id FROM units WHERE unit_id = ?', [unitId]);
         if (!classes.length || !units.length || (Number(classes[0].is_active) !== 1 && changed)) {
           formError = 'Choose a valid classification in the selected category and a valid unit.';
         } else {
           await connection.execute(`UPDATE resources SET classification_id = ?, unit_id = ?,
             resource_name = ?, description = ? WHERE resource_id = ? AND company_id = ?`,
-            [classificationId, unitId, values.resource_name, values.description || null, id, COMPANY_ID]);
+            [classificationId, unitId, values.resource_name, values.description || null, id, req.contractor.companyId]);
           await connection.commit();
           return res.redirect(303, '/resources?updated=1');
         }
@@ -321,7 +326,7 @@ module.exports = function resourceRoutes(db) {
       }
     } finally { if (connection) connection.release(); }
     if (!resource) return res.status(500).send('Could not load resource.');
-    try { return await renderEdit(res, resource, values, formError, status); }
+    try { return await renderEdit(res, req, resource, values, formError, status); }
     catch (error) { console.error('Resource edit form error:', error.code || error.name); return res.status(500).send('Could not load resource form.'); }
   });
 
@@ -332,7 +337,8 @@ module.exports = function resourceRoutes(db) {
       const [result] = await db.execute(`UPDATE resources r JOIN resource_classifications c
         ON c.classification_id = r.classification_id AND c.company_id = r.company_id
         SET r.is_active = ? WHERE r.resource_id = ? AND r.company_id = ?
-        ${active ? 'AND c.is_active = 1' : ''}`, [active, id, COMPANY_ID]);
+        ${active ? 'AND c.is_active = 1' : ''}`,
+        [active, id, req.contractor.companyId]);
       if (!result.affectedRows) return res.redirect(303, '/resources?status=all&actionError=1');
       return res.redirect(303, active ? '/resources?reactivated=1' : '/resources?status=inactive&deactivated=1');
     } catch (error) {

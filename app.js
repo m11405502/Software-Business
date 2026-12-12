@@ -1,14 +1,18 @@
 const { engine } = require('express-handlebars');
 const express = require('express');
 const db = require('./db');
+const { createContractorAuth } = require('./contractor-auth');
 
 const app = express();
 app.use(express.urlencoded({ extended: true }));
 app.engine('handlebars', engine());
 app.set('view engine', 'handlebars');
 const host = '127.0.0.1';
-const port = 3001;
-const supplierCompanyId = 1;
+const port = process.env.PORT === undefined ? 3001 : Number(process.env.PORT);
+if (!Number.isInteger(port) || port < 1 || port > 65535) {
+  throw new Error('PORT must be an integer between 1 and 65535.');
+}
+const contractorAuth = createContractorAuth(db);
 const MAX_REQUIRED_QUANTITY = 99999999999.99;
 const REQUIRED_QUANTITY_PATTERN =
   /^(?:0|[1-9]\d{0,10})(?:\.\d{1,2})?$/;
@@ -60,8 +64,300 @@ const groupSupplierClassifications = (
 };
 
 app.get('/', (req, res) => {
-  res.send('Software Business - Express is running.');
+  res.render('landing', { landingPage: true });
 });
+
+app.get('/contractor/login', (req, res) => {
+  res.render('contractor-login', { landingPage: true });
+});
+
+app.post('/contractor/login', contractorAuth.login);
+app.post('/contractor/logout', contractorAuth.logout);
+
+app.get(
+  '/contractor/dashboard',
+  contractorAuth.requireContractor,
+  async (req, res) => {
+    try {
+      const companyId = req.contractor.companyId;
+      const membershipId = req.contractor.membershipId;
+      const [rows] = await db.execute(
+        `SELECT
+           (SELECT COUNT(*)
+            FROM resources r
+            JOIN resource_classifications rc
+              ON rc.classification_id = r.classification_id
+             AND rc.company_id = r.company_id
+            WHERE r.company_id = ? AND r.is_active = 1
+              AND rc.is_active = 1) AS activeResources,
+           (SELECT COUNT(*)
+            FROM providers p
+            WHERE p.company_id = ?) AS registeredSuppliers,
+           (SELECT COUNT(*)
+            FROM requirements req
+            JOIN projects p ON p.project_id = req.project_id
+            WHERE p.company_id = ? AND p.status = 'ACTIVE'
+              AND EXISTS (
+                SELECT 1
+                FROM project_assignments pa
+                JOIN roles assigned_role ON assigned_role.role_id = pa.role_id
+                WHERE pa.project_id = p.project_id
+                  AND pa.membership_id = ?
+                  AND assigned_role.role_code = 'PROCUREMENT_OFFICER'
+                  AND assigned_role.scope = 'PROJECT'
+              )) AS procurementRequirements,
+           (SELECT COUNT(*)
+            FROM rfqs q
+            JOIN requirements req ON req.requirement_id = q.requirement_id
+            JOIN projects p ON p.project_id = req.project_id
+            WHERE q.company_id = ? AND p.status = 'ACTIVE'
+              AND EXISTS (
+                SELECT 1
+                FROM project_assignments pa
+                JOIN roles assigned_role ON assigned_role.role_id = pa.role_id
+                WHERE pa.project_id = p.project_id
+                  AND pa.membership_id = ?
+                  AND assigned_role.role_code = 'PROCUREMENT_OFFICER'
+                  AND assigned_role.scope = 'PROJECT'
+              )) AS rfqs`,
+        [
+          companyId,
+          companyId,
+          companyId,
+          membershipId,
+          companyId,
+          membershipId
+        ]
+      );
+      return res.render('contractor-dashboard', {
+        company: { company_name: req.contractor.companyName },
+        summaryCounts: rows[0]
+      });
+    } catch (error) {
+      console.error('Contractor dashboard error:', error.code || error.name);
+      return res.status(500).send('Could not load contractor dashboard.');
+    }
+  }
+);
+
+app.use(
+  ['/suppliers', '/requirements', '/rfqs', '/quotations', '/resources'],
+  contractorAuth.requireContractor
+);
+
+app.use('/requirements', async (req, res, next) => {
+  try {
+    const path = req.path;
+    if (path === '/resource-options' ||
+        (path === '/new' && req.method === 'GET') ||
+        (path === '/' && req.method === 'GET')) {
+      return next();
+    }
+
+    if (path === '/' && req.method === 'POST') {
+      const projectId = Number(req.body.project_id);
+      if (!await contractorAuth.hasProjectAccess(req.contractor, projectId)) {
+        return res.status(403).send('Project access is not authorized.');
+      }
+      return next();
+    }
+
+    const match = /^\/([^/]+)(?:\/.*)?$/.exec(path);
+    if (!match) return next();
+    const requirementId = Number(match[1]);
+    if (!Number.isSafeInteger(requirementId) || requirementId < 1) {
+      return res.status(400).send('Invalid procurement requirement ID.');
+    }
+    const [requirements] = await db.execute(
+      `SELECT req.project_id
+       FROM requirements req
+       JOIN projects p ON p.project_id = req.project_id
+       WHERE req.requirement_id = ?
+         AND p.company_id = ?
+         AND p.status = 'ACTIVE'
+       LIMIT 1`,
+      [requirementId, req.contractor.companyId]
+    );
+    if (!requirements.length) {
+      return res.status(404).send('Procurement requirement not found.');
+    }
+    if (!await contractorAuth.hasProjectAccess(
+      req.contractor,
+      requirements[0].project_id
+    )) {
+      return res.status(403).send('Project access is not authorized.');
+    }
+    if (req.method === 'POST' && /\/update$/.test(path) &&
+        req.body.project_id !== undefined &&
+        !await contractorAuth.hasProjectAccess(
+          req.contractor,
+          Number(req.body.project_id)
+        )) {
+      return res.status(403).send('Project access is not authorized.');
+    }
+    return next();
+  } catch (error) {
+    console.error('Requirement authorization error:',
+      error.code || error.name);
+    return res.status(500).send('Could not verify project access.');
+  }
+});
+
+app.use('/rfqs', async (req, res, next) => {
+  try {
+    const path = req.path;
+    if (path === '/' && req.method === 'GET') return next();
+    if (path === '/new' && req.method === 'GET') return next();
+
+    if (path === '/' && req.method === 'POST') {
+      const requirementId = Number(req.body.requirement_id);
+      const [requirements] = await db.execute(
+        `SELECT req.project_id
+         FROM requirements req
+         JOIN projects p ON p.project_id = req.project_id
+         WHERE req.requirement_id = ?
+           AND p.company_id = ?
+           AND p.status = 'ACTIVE'
+         LIMIT 1`,
+        [requirementId, req.contractor.companyId]
+      );
+      if (!requirements.length ||
+          !await contractorAuth.hasProjectAccess(
+            req.contractor,
+            requirements[0].project_id
+          )) {
+        return res.status(403).send('Project access is not authorized.');
+      }
+      return next();
+    }
+
+    const match = /^\/([^/]+)(?:\/.*)?$/.exec(path);
+    if (!match) return next();
+    const rfqId = Number(match[1]);
+    if (!Number.isSafeInteger(rfqId) || rfqId < 1) {
+      return res.status(400).send('Invalid RFQ ID.');
+    }
+    const [rfqs] = await db.execute(
+      `SELECT p.project_id
+       FROM rfqs q
+       JOIN requirements req ON req.requirement_id = q.requirement_id
+       JOIN projects p ON p.project_id = req.project_id
+       WHERE q.rfq_id = ? AND q.company_id = ?
+         AND p.company_id = ? AND p.status = 'ACTIVE'
+       LIMIT 1`,
+      [rfqId, req.contractor.companyId, req.contractor.companyId]
+    );
+    if (!rfqs.length) return res.status(404).send('RFQ not found.');
+    if (!await contractorAuth.hasProjectAccess(
+      req.contractor,
+      rfqs[0].project_id
+    )) {
+      return res.status(403).send('Project access is not authorized.');
+    }
+    return next();
+  } catch (error) {
+    console.error('RFQ authorization error:', error.code || error.name);
+    return res.status(500).send('Could not verify project access.');
+  }
+});
+
+app.use('/quotations', async (req, res, next) => {
+  try {
+    const path = req.path;
+    if (path === '/' && req.method === 'GET') return next();
+    if (path === '/new' && req.method === 'GET') {
+      if (req.query.invitation_id === undefined) return next();
+      const invitationId = Number(req.query.invitation_id);
+      const [invitations] = await db.execute(
+        `SELECT p.project_id
+         FROM rfq_invitations inv
+         JOIN rfqs q ON q.rfq_id = inv.rfq_id
+         JOIN requirements req ON req.requirement_id = q.requirement_id
+         JOIN projects p ON p.project_id = req.project_id
+         WHERE inv.invitation_id = ? AND q.company_id = ?
+           AND p.company_id = ? AND p.status = 'ACTIVE'
+         LIMIT 1`,
+        [
+          invitationId,
+          req.contractor.companyId,
+          req.contractor.companyId
+        ]
+      );
+      if (!invitations.length ||
+          !await contractorAuth.hasProjectAccess(
+            req.contractor,
+            invitations[0].project_id
+          )) {
+        return res.status(404).send('Invitation not found.');
+      }
+      return next();
+    }
+
+    if (path === '/' && req.method === 'POST') {
+      const invitationId = Number(req.body.invitation_id);
+      const [invitations] = await db.execute(
+        `SELECT p.project_id
+         FROM rfq_invitations inv
+         JOIN rfqs q ON q.rfq_id = inv.rfq_id
+         JOIN requirements req ON req.requirement_id = q.requirement_id
+         JOIN projects p ON p.project_id = req.project_id
+         WHERE inv.invitation_id = ? AND q.company_id = ?
+           AND p.company_id = ? AND p.status = 'ACTIVE'
+         LIMIT 1`,
+        [
+          invitationId,
+          req.contractor.companyId,
+          req.contractor.companyId
+        ]
+      );
+      if (!invitations.length ||
+          !await contractorAuth.hasProjectAccess(
+            req.contractor,
+            invitations[0].project_id
+          )) {
+        return res.status(404).send('Invitation not found.');
+      }
+      return next();
+    }
+
+    const match = /^\/([^/]+)(?:\/.*)?$/.exec(path);
+    if (!match) return next();
+    const quotationId = Number(match[1]);
+    if (!Number.isSafeInteger(quotationId) || quotationId < 1) {
+      return res.status(400).send('Invalid quotation ID.');
+    }
+    const [quotations] = await db.execute(
+      `SELECT p.project_id
+       FROM quotations quotation_row
+       JOIN rfq_invitations inv
+         ON inv.invitation_id = quotation_row.invitation_id
+       JOIN rfqs q ON q.rfq_id = inv.rfq_id
+       JOIN requirements req ON req.requirement_id = q.requirement_id
+       JOIN projects p ON p.project_id = req.project_id
+       WHERE quotation_row.quotation_id = ? AND q.company_id = ?
+         AND p.company_id = ? AND p.status = 'ACTIVE'
+       LIMIT 1`,
+      [
+        quotationId,
+        req.contractor.companyId,
+        req.contractor.companyId
+      ]
+    );
+    if (!quotations.length) return res.status(404).send('Quotation not found.');
+    if (!await contractorAuth.hasProjectAccess(
+      req.contractor,
+      quotations[0].project_id
+    )) {
+      return res.status(403).send('Project access is not authorized.');
+    }
+    return next();
+  } catch (error) {
+    console.error('Quotation authorization error:',
+      error.code || error.name);
+    return res.status(500).send('Could not verify project access.');
+  }
+});
+
 
 app.get('/categories', async (req, res) => {
   try {
@@ -96,7 +392,7 @@ app.get('/suppliers', async (req, res) => {
        ORDER BY p.provider_name,
                 p.provider_id,
                 rc.category_name`,
-      [supplierCompanyId]
+      [req.contractor.companyId]
     );
 
     const providerMap = new Map();
@@ -151,7 +447,7 @@ app.get('/suppliers/new', async (req, res) => {
        FROM resource_classifications
        WHERE company_id = ? AND is_active = 1
        ORDER BY category_id, classification_name`,
-      [supplierCompanyId]
+      [req.contractor.companyId]
     );
 
     res.render('supplier-new', {
@@ -252,7 +548,7 @@ app.post('/suppliers', async (req, res) => {
          WHERE classification_id IN (${classificationPlaceholders})
            AND category_id IN (${categoryPlaceholders})
            AND company_id = ? AND is_active = 1`,
-        [...classificationIds, ...categoryIds, supplierCompanyId]
+        [...classificationIds, ...categoryIds, req.contractor.companyId]
       );
 
       if (classifications.length !== classificationIds.length) {
@@ -261,13 +557,13 @@ app.post('/suppliers', async (req, res) => {
       }
     }
 
-    // Create supplier for the local demo contractor.
+    // Create supplier for the authenticated contractor company.
     const [result] = await connection.execute(
       `INSERT INTO providers
        (company_id, provider_name, city_or_county,
         address, contact_email, contact_phone)
        VALUES (?, ?, ?, ?, ?, ?)`,
-      [supplierCompanyId, providerName, city || null, address || null,
+      [req.contractor.companyId, providerName, city || null, address || null,
        companyEmail || null, companyPhone || null]
     );
 
@@ -290,7 +586,7 @@ app.post('/suppliers', async (req, res) => {
         [
           providerId,
           classification.classification_id,
-          supplierCompanyId,
+          req.contractor.companyId,
           classification.category_id
         ]
       );
@@ -341,7 +637,7 @@ app.get('/suppliers/:id', async (req, res) => {
               address, contact_email, contact_phone
        FROM providers
        WHERE provider_id = ? AND company_id = ?`,
-      [providerId, supplierCompanyId]
+      [providerId, req.contractor.companyId]
     );
 
     if (providers.length === 0) {
@@ -370,7 +666,7 @@ app.get('/suppliers/:id', async (req, res) => {
          ON rc.category_id = pc.category_id
        WHERE pc.provider_id = ? AND pc.company_id = ?
        ORDER BY rc.category_name, c.classification_name`,
-      [providerId, supplierCompanyId]
+      [providerId, req.contractor.companyId]
     );
 
     const suppliedResourceMap = new Map();
@@ -424,7 +720,7 @@ app.get('/suppliers/:id/edit', async (req, res) => {
               address, contact_email, contact_phone
        FROM providers
        WHERE provider_id = ? AND company_id = ?`,
-      [providerId, supplierCompanyId]
+      [providerId, req.contractor.companyId]
     );
 
     if (providers.length === 0) {
@@ -460,7 +756,7 @@ app.get('/suppliers/:id/edit', async (req, res) => {
        WHERE c.company_id = ?
          AND (c.is_active = 1 OR pc.classification_id IS NOT NULL)
        ORDER BY c.category_id, c.classification_name`,
-      [providerId, supplierCompanyId]
+      [providerId, req.contractor.companyId]
     );
 
     const [contacts] = await db.execute(
@@ -491,7 +787,7 @@ app.get('/suppliers/:id/edit', async (req, res) => {
 
 app.post('/suppliers/:id/update', async (req, res) => {
   const providerId = Number(req.params.id);
-  const companyId = supplierCompanyId;
+  const companyId = req.contractor.companyId;
 
   const toArray = value =>
     value === undefined ? [] :
@@ -759,7 +1055,7 @@ app.post('/suppliers/:id/update', async (req, res) => {
 
 app.post('/suppliers/:id/delete', async (req, res) => {
   const providerId = Number(req.params.id);
-  const companyId = supplierCompanyId;
+  const companyId = req.contractor.companyId;
 
   if (!Number.isSafeInteger(providerId) || providerId < 1) {
     return res.status(400).send('Invalid supplier ID.');
@@ -850,9 +1146,18 @@ app.get('/requirements', async (req, res) => {
          ON r.project_id = p.project_id
        JOIN resource_categories rc
          ON r.category_id = rc.category_id
-       WHERE p.company_id = ?
+       WHERE p.company_id = ? AND p.status = 'ACTIVE'
+         AND EXISTS (
+           SELECT 1
+           FROM project_assignments pa
+           JOIN roles assigned_role ON assigned_role.role_id = pa.role_id
+           WHERE pa.project_id = p.project_id
+             AND pa.membership_id = ?
+             AND assigned_role.role_code = 'PROCUREMENT_OFFICER'
+             AND assigned_role.scope = 'PROJECT'
+         )
        ORDER BY r.requirement_id DESC`,
-      [supplierCompanyId]
+      [req.contractor.companyId, req.contractor.membershipId]
     );
 
     res.render('requirements', {
@@ -878,8 +1183,17 @@ app.get('/requirements/new', async (req, res) => {
       `SELECT project_id, project_name
        FROM projects
        WHERE company_id = ? AND status = 'ACTIVE'
+         AND EXISTS (
+           SELECT 1
+           FROM project_assignments pa
+           JOIN roles assigned_role ON assigned_role.role_id = pa.role_id
+           WHERE pa.project_id = projects.project_id
+             AND pa.membership_id = ?
+             AND assigned_role.role_code = 'PROCUREMENT_OFFICER'
+             AND assigned_role.scope = 'PROJECT'
+         )
        ORDER BY project_name`,
-      [supplierCompanyId]
+      [req.contractor.companyId, req.contractor.membershipId]
     );
 
     const [categories] = await db.execute(
@@ -921,7 +1235,7 @@ app.get('/requirements/resource-options', async (req, res) => {
        FROM resource_classifications
        WHERE company_id = ? AND category_id = ? AND is_active = 1
        ORDER BY classification_name, classification_id`,
-      [supplierCompanyId, categoryId]
+      [req.contractor.companyId, categoryId]
     );
 
     let resources = [];
@@ -940,7 +1254,7 @@ app.get('/requirements/resource-options', async (req, res) => {
            AND c.is_active = 1
            AND r.is_active = 1
          ORDER BY r.resource_name, r.resource_id`,
-        [supplierCompanyId, categoryId, classificationId]
+        [req.contractor.companyId, categoryId, classificationId]
       );
       resources = matches.map(row => ({ ...row }));
     }
@@ -958,8 +1272,7 @@ app.get('/requirements/resource-options', async (req, res) => {
 
 
 app.post('/requirements', async (req, res) => {
-  const companyId = supplierCompanyId;
-  const demoUserId = 1; // Demo Procurement Officer
+  const companyId = req.contractor.companyId;
 
   const toArray = name => {
     const value = req.body[name] ?? req.body[`${name}[]`];
@@ -1054,7 +1367,7 @@ app.post('/requirements', async (req, res) => {
     connection = await db.getConnection();
     await connection.beginTransaction();
 
-    // Verify the project belongs to Demo Contractor.
+    // Verify the project belongs to the authenticated contractor.
     const [projects] = await connection.execute(
       `SELECT project_id FROM projects
        WHERE project_id = ?
@@ -1080,7 +1393,7 @@ app.post('/requirements', async (req, res) => {
       return res.status(400).send('Invalid category.');
     }
 
-    // Find the demo user's assignment to this project.
+    // Find the authenticated member's assignment to this project.
     const [assignments] = await connection.execute(
       `SELECT pa.assignment_id
        FROM project_assignments pa
@@ -1090,12 +1403,12 @@ app.post('/requirements', async (req, res) => {
          ON pa.role_id = r.role_id
        WHERE pa.project_id = ?
          AND cm.company_id = ?
-         AND cm.user_id = ?
+         AND cm.membership_id = ?
          AND cm.status = 'ACTIVE'
          AND r.role_code = 'PROCUREMENT_OFFICER'
          AND r.scope = 'PROJECT'
        LIMIT 1`,
-      [projectId, companyId, demoUserId]
+      [projectId, companyId, req.contractor.membershipId]
     );
 
     if (assignments.length === 0) {
@@ -1238,7 +1551,7 @@ const [requirements] = await db.execute(
      ON r.category_id = rc.category_id
    WHERE r.requirement_id = ?
      AND p.company_id = ?`,
-  [requirementId, supplierCompanyId]
+  [requirementId, req.contractor.companyId]
 );
 
     if (requirements.length === 0) {
@@ -1273,9 +1586,9 @@ const [requirements] = await db.execute(
     const isValidActiveItem = item =>
       item.resource_id !== null &&
       Boolean(item.matched_resource_id) &&
-      Number(item.resource_company_id) === supplierCompanyId &&
+      Number(item.resource_company_id) === Number(req.contractor.companyId) &&
       Boolean(item.classification_id) &&
-      Number(item.classification_company_id) === supplierCompanyId &&
+      Number(item.classification_company_id) === Number(req.contractor.companyId) &&
       Number(item.classification_category_id) ===
         Number(requirements[0].category_id) &&
       Number(item.resource_active) === 1 &&
@@ -1288,7 +1601,7 @@ const [requirements] = await db.execute(
         .filter(item =>
           item.resource_id !== null &&
           Boolean(item.classification_id) &&
-          Number(item.classification_company_id) === supplierCompanyId &&
+          Number(item.classification_company_id) === Number(req.contractor.companyId) &&
           Number(item.classification_category_id) ===
             Number(requirements[0].category_id)
         )
@@ -1349,8 +1662,8 @@ const [requirements] = await db.execute(
            HAVING COUNT(DISTINCT pc.classification_id) = ?
            ORDER BY p.provider_name, p.provider_id`,
           [
-            supplierCompanyId,
-            supplierCompanyId,
+            req.contractor.companyId,
+            req.contractor.companyId,
             requirements[0].category_id,
             ...requiredClassificationIds,
             requiredClassificationIds.length
@@ -1396,7 +1709,7 @@ const [requirements] = await db.execute(
 
 app.get('/requirements/:id/edit', async (req, res) => {
   const requirementId = Number(req.params.id);
-  const companyId = supplierCompanyId;
+  const companyId = req.contractor.companyId;
 
   if (!Number.isSafeInteger(requirementId) || requirementId < 1) {
     return res.status(400).send('Invalid requirement ID.');
@@ -1428,8 +1741,18 @@ app.get('/requirements/:id/edit', async (req, res) => {
       `SELECT project_id, project_name
        FROM projects
        WHERE company_id = ?
+         AND status = 'ACTIVE'
+         AND EXISTS (
+           SELECT 1
+           FROM project_assignments pa
+           JOIN roles assigned_role ON assigned_role.role_id = pa.role_id
+           WHERE pa.project_id = projects.project_id
+             AND pa.membership_id = ?
+             AND assigned_role.role_code = 'PROCUREMENT_OFFICER'
+             AND assigned_role.scope = 'PROJECT'
+         )
        ORDER BY project_name`,
-      [companyId]
+      [companyId, req.contractor.membershipId]
     );
 
     const [categories] = await db.execute(
@@ -1525,7 +1848,7 @@ app.get('/requirements/:id/edit', async (req, res) => {
 });
 
 app.post('/requirements/:id/update', async (req, res) => {
-  const companyId = supplierCompanyId;
+  const companyId = req.contractor.companyId;
   const requirementId = Number(req.params.id);
 
   const fail = (message, status = 400) => {
@@ -1698,8 +2021,17 @@ app.post('/requirements/:id/update', async (req, res) => {
     const [projects] = await connection.execute(
       `SELECT project_id
        FROM projects
-       WHERE project_id = ? AND company_id = ?`,
-      [projectId, companyId]
+       WHERE project_id = ? AND company_id = ?
+         AND EXISTS (
+           SELECT 1
+           FROM project_assignments pa
+           JOIN roles assigned_role ON assigned_role.role_id = pa.role_id
+           WHERE pa.project_id = projects.project_id
+             AND pa.membership_id = ?
+             AND assigned_role.role_code = 'PROCUREMENT_OFFICER'
+             AND assigned_role.scope = 'PROJECT'
+         )`,
+      [projectId, companyId, req.contractor.membershipId]
     );
 
     if (projects.length === 0) {
@@ -1982,7 +2314,7 @@ app.post('/requirements/:id/update', async (req, res) => {
 
 app.post('/requirements/:id/delete', async (req, res) => {
   const requirementId = Number(req.params.id);
-  const companyId = supplierCompanyId;
+  const companyId = req.contractor.companyId;
 
   if (!Number.isSafeInteger(requirementId) || requirementId < 1) {
     return res.status(400).send('Invalid requirement ID.');
@@ -2074,9 +2406,19 @@ app.get('/rfqs', async (req, res) => {
               r.status, req.title AS requirement_title
        FROM rfqs r
        JOIN requirements req ON r.requirement_id = req.requirement_id
-       WHERE r.company_id = ?
+       JOIN projects p ON p.project_id = req.project_id
+       WHERE r.company_id = ? AND p.status = 'ACTIVE'
+         AND EXISTS (
+           SELECT 1
+           FROM project_assignments pa
+           JOIN roles assigned_role ON assigned_role.role_id = pa.role_id
+           WHERE pa.project_id = p.project_id
+             AND pa.membership_id = ?
+             AND assigned_role.role_code = 'PROCUREMENT_OFFICER'
+             AND assigned_role.scope = 'PROJECT'
+         )
        ORDER BY r.rfq_id DESC`,
-      [1]
+      [req.contractor.companyId, req.contractor.membershipId]
     );
     res.render('rfqs', {
       rfqs: rfqs.map(row => ({ ...row, is_draft: row.status === 'DRAFT' }))
@@ -2093,16 +2435,25 @@ app.get('/rfqs/new', async (req, res) => {
       `SELECT req.requirement_id, req.title, p.project_name
        FROM requirements req
        JOIN projects p ON req.project_id = p.project_id
-       WHERE p.company_id = ?
+       WHERE p.company_id = ? AND p.status = 'ACTIVE'
+         AND EXISTS (
+           SELECT 1
+           FROM project_assignments pa
+           JOIN roles assigned_role ON assigned_role.role_id = pa.role_id
+           WHERE pa.project_id = p.project_id
+             AND pa.membership_id = ?
+             AND assigned_role.role_code = 'PROCUREMENT_OFFICER'
+             AND assigned_role.scope = 'PROJECT'
+         )
        ORDER BY req.requirement_id DESC`,
-      [1]
+      [req.contractor.companyId, req.contractor.membershipId]
     );
     const [providers] = await db.execute(
       `SELECT provider_id, provider_name
        FROM providers
        WHERE company_id = ?
        ORDER BY provider_name`,
-      [1]
+      [req.contractor.companyId]
     );
     res.render('rfq-new', {
       requirements: requirements.map(r => ({ ...r })),
@@ -2115,7 +2466,7 @@ app.get('/rfqs/new', async (req, res) => {
 });
 
 app.post('/rfqs', async (req, res) => {
-  const companyId = 1;
+  const companyId = req.contractor.companyId;
   const requirementId = Number(req.body.requirement_id);
   const title = String(req.body.title || '').trim();
   const deadline = String(req.body.response_deadline || '').trim();
@@ -2189,7 +2540,7 @@ app.get('/rfqs/:id', async (req, res) => {
        JOIN requirements req ON r.requirement_id = req.requirement_id
        JOIN projects p ON req.project_id = p.project_id
        WHERE r.rfq_id = ? AND r.company_id = ?`,
-      [rfqId, 1]
+      [rfqId, req.contractor.companyId]
     );
     if (rfqs.length === 0) return res.status(404).send('RFQ not found.');
 
@@ -2231,7 +2582,7 @@ app.get('/rfqs/:id/edit', async (req, res) => {
     const [rfqs] = await db.execute(
       `SELECT rfq_id, title, DATE_FORMAT(response_deadline, '%Y-%m-%d') AS response_deadline, status
        FROM rfqs WHERE rfq_id = ? AND company_id = ?`,
-      [rfqId, 1]
+      [rfqId, req.contractor.companyId]
     );
     if (rfqs.length === 0) return res.status(404).send('RFQ not found.');
     if (rfqs[0].status !== 'DRAFT') {
@@ -2246,7 +2597,7 @@ app.get('/rfqs/:id/edit', async (req, res) => {
 
     const [providers] = await db.execute(
       `SELECT provider_id, provider_name FROM providers WHERE company_id = ? ORDER BY provider_name`,
-      [1]
+      [req.contractor.companyId]
     );
 
     res.render('rfq-edit', {
@@ -2261,7 +2612,7 @@ app.get('/rfqs/:id/edit', async (req, res) => {
 
 app.post('/rfqs/:id/update', async (req, res) => {
   const rfqId = Number(req.params.id);
-  const companyId = 1;
+  const companyId = req.contractor.companyId;
   const title = String(req.body.title || '').trim();
   const deadline = String(req.body.response_deadline || '').trim();
   const providerIds = toIdArray(req.body.provider_ids);
@@ -2352,7 +2703,7 @@ app.post('/rfqs/:id/delete', async (req, res) => {
 
     const [rfqs] = await connection.execute(
       `SELECT rfq_id, status FROM rfqs WHERE rfq_id = ? AND company_id = ? FOR UPDATE`,
-      [rfqId, 1]
+      [rfqId, req.contractor.companyId]
     );
     if (rfqs.length === 0) {
       await connection.rollback();
@@ -2363,7 +2714,10 @@ app.post('/rfqs/:id/delete', async (req, res) => {
       return res.status(403).send('Issued RFQs cannot be deleted.');
     }
 
-    await connection.execute(`DELETE FROM rfqs WHERE rfq_id = ? AND company_id = ?`, [rfqId, 1]);
+    await connection.execute(
+      `DELETE FROM rfqs WHERE rfq_id = ? AND company_id = ?`,
+      [rfqId, req.contractor.companyId]
+    );
     await connection.commit();
     return res.redirect(303, '/rfqs');
   } catch (err) {
@@ -2385,10 +2739,21 @@ app.get('/quotations', async (req, res) => {
        FROM quotations q
        JOIN rfq_invitations inv ON q.invitation_id = inv.invitation_id
        JOIN rfqs r ON inv.rfq_id = r.rfq_id
+       JOIN requirements req ON req.requirement_id = r.requirement_id
+       JOIN projects p ON p.project_id = req.project_id
        JOIN providers pr ON inv.provider_id = pr.provider_id
-       WHERE r.company_id = ?
+       WHERE r.company_id = ? AND p.status = 'ACTIVE'
+         AND EXISTS (
+           SELECT 1
+           FROM project_assignments pa
+           JOIN roles assigned_role ON assigned_role.role_id = pa.role_id
+           WHERE pa.project_id = p.project_id
+             AND pa.membership_id = ?
+             AND assigned_role.role_code = 'PROCUREMENT_OFFICER'
+             AND assigned_role.scope = 'PROJECT'
+         )
        ORDER BY q.quotation_id DESC`,
-      [1]
+      [req.contractor.companyId, req.contractor.membershipId]
     );
     res.render('quotations', {
       quotations: quotations.map(row => ({ ...row, is_draft: row.status === 'DRAFT' }))
@@ -2406,10 +2771,21 @@ app.get('/quotations/new', async (req, res) => {
       `SELECT inv.invitation_id, r.rfq_id, r.title AS rfq_title, pr.provider_name
        FROM rfq_invitations inv
        JOIN rfqs r ON inv.rfq_id = r.rfq_id
+       JOIN requirements req ON req.requirement_id = r.requirement_id
+       JOIN projects p ON p.project_id = req.project_id
        JOIN providers pr ON inv.provider_id = pr.provider_id
-       WHERE r.company_id = ?
+       WHERE r.company_id = ? AND p.status = 'ACTIVE'
+         AND EXISTS (
+           SELECT 1
+           FROM project_assignments pa
+           JOIN roles assigned_role ON assigned_role.role_id = pa.role_id
+           WHERE pa.project_id = p.project_id
+             AND pa.membership_id = ?
+             AND assigned_role.role_code = 'PROCUREMENT_OFFICER'
+             AND assigned_role.scope = 'PROJECT'
+         )
        ORDER BY inv.invitation_id DESC`,
-      [1]
+      [req.contractor.companyId, req.contractor.membershipId]
     );
     res.render('quotation-new', {
       invitations: invitations.map(inv => ({
@@ -2439,7 +2815,7 @@ app.post('/quotations', async (req, res) => {
        FROM rfq_invitations inv
        JOIN rfqs r ON inv.rfq_id = r.rfq_id
        WHERE inv.invitation_id = ? AND r.company_id = ?`,
-      [invitationId, 1]
+      [invitationId, req.contractor.companyId]
     );
     if (inv.length === 0) return res.status(404).send('Invitation not found.');
 
@@ -2472,7 +2848,7 @@ app.get('/quotations/:id/edit', async (req, res) => {
        JOIN rfqs r ON inv.rfq_id = r.rfq_id
        JOIN providers pr ON inv.provider_id = pr.provider_id
        WHERE q.quotation_id = ? AND r.company_id = ?`,
-      [quotationId, 1]
+      [quotationId, req.contractor.companyId]
     );
     if (rows.length === 0) return res.status(404).send('Quotation not found.');
     if (rows[0].status !== 'DRAFT') {
@@ -2502,7 +2878,7 @@ app.post('/quotations/:id/update', async (req, res) => {
        JOIN rfq_invitations inv ON q.invitation_id = inv.invitation_id
        JOIN rfqs r ON inv.rfq_id = r.rfq_id
        WHERE q.quotation_id = ? AND r.company_id = ?`,
-      [quotationId, 1]
+      [quotationId, req.contractor.companyId]
     );
     if (rows.length === 0) return res.status(404).send('Quotation not found.');
     if (rows[0].status !== 'DRAFT') {
@@ -2533,7 +2909,7 @@ app.post('/quotations/:id/delete', async (req, res) => {
        JOIN rfq_invitations inv ON q.invitation_id = inv.invitation_id
        JOIN rfqs r ON inv.rfq_id = r.rfq_id
        WHERE q.quotation_id = ? AND r.company_id = ?`,
-      [quotationId, 1]
+      [quotationId, req.contractor.companyId]
     );
     if (rows.length === 0) return res.status(404).send('Quotation not found.');
     if (rows[0].status !== 'DRAFT') {
