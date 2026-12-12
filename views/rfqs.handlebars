@@ -21,13 +21,20 @@
       <td><a href="/rfqs/{{this.rfq_id}}">{{this.title}}</a></td>
       <td>{{this.requirement_title}}</td>
       <td>{{this.response_deadline}}</td>
-      <td><span class="badge bg-secondary">{{this.status}}</span></td>
+      <td><span class="badge {{this.status_class}}">{{this.status}}</span></td>
       <td class="d-flex gap-2">
         <a href="/rfqs/{{this.rfq_id}}" class="btn btn-sm btn-outline-secondary">View</a>
         {{#if this.is_draft}}
+          <form method="POST" action="/rfqs/{{this.rfq_id}}/send">
+            <button type="submit" class="btn btn-sm btn-success">Issue RFQ</button>
+          </form>
           <a href="/rfqs/{{this.rfq_id}}/edit" class="btn btn-sm btn-outline-primary">Edit</a>
           <form method="POST" action="/rfqs/{{this.rfq_id}}/delete" onsubmit="return confirm('Delete this draft RFQ?');">
             <button type="submit" class="btn btn-sm btn-outline-danger">Delete</button>
+          </form>
+        {{else if this.is_sent}}
+          <form method="POST" action="/rfqs/{{this.rfq_id}}/close" onsubmit="return confirm('Close this RFQ now? Suppliers will no longer be eligible to submit quotations, even if the response deadline has not passed.');">
+            <button type="submit" class="btn btn-sm btn-warning">Close RFQ</button>
           </form>
         {{/if}}
       </td>

@@ -2,6 +2,15 @@ const { engine } = require('express-handlebars');
 const express = require('express');
 const db = require('./db');
 const { createContractorAuth } = require('./contractor-auth');
+const {
+  RfqLifecycleError,
+  canSetRequirementStatus,
+  canUpdateRequirementHeader,
+  closeRfq,
+  isValidCalendarDate,
+  issueRfq,
+  rfqDetailStatusFlags
+} = require('./rfq-lifecycle');
 
 const app = express();
 app.use(express.urlencoded({ extended: true }));
@@ -23,6 +32,17 @@ const isValidRequiredQuantity = value =>
   REQUIRED_QUANTITY_PATTERN.test(value) &&
   Number(value) >= 0.01 &&
   Number(value) <= MAX_REQUIRED_QUANTITY;
+const rfqStatusBadgeClass = status => ({
+  DRAFT: 'bg-secondary',
+  SENT: 'bg-primary',
+  CLOSED: 'bg-dark',
+  AWARDED: 'bg-success',
+  CANCELLED: 'bg-danger'
+}[status] || 'bg-secondary');
+const positiveRouteId = value =>
+  typeof value === 'string' && /^[1-9]\d*$/.test(value) &&
+  Number.isSafeInteger(Number(value))
+    ? Number(value) : null;
 
 const supplierIds = value => {
   const values = value === undefined ? [] :
@@ -1723,7 +1743,13 @@ app.get('/requirements/:id/edit', async (req, res) => {
          r.category_id,
          r.title,
          DATE_FORMAT(r.needed_by, '%Y-%m-%d') AS needed_by,
-         r.status
+         r.status,
+         EXISTS (
+           SELECT 1
+           FROM rfqs locked_rfq
+           WHERE locked_rfq.requirement_id = r.requirement_id
+             AND locked_rfq.status IN ('SENT', 'CLOSED', 'AWARDED')
+         ) AS header_locked
        FROM requirements r
        JOIN projects p ON r.project_id = p.project_id
        WHERE r.requirement_id = ?
@@ -1800,7 +1826,10 @@ app.get('/requirements/:id/edit', async (req, res) => {
     );
 
     res.render('requirement-edit', {
-      requirement,
+      requirement: {
+        ...requirement,
+        header_locked: Number(requirement.header_locked) === 1
+      },
       projects: projects.map(p => ({
         ...p,
         selected: Number(p.project_id) ===
@@ -2004,7 +2033,8 @@ app.post('/requirements/:id/update', async (req, res) => {
     await connection.beginTransaction();
 
     const [existingRequirements] = await connection.execute(
-      `SELECT r.requirement_id, r.project_id, r.category_id
+      `SELECT r.requirement_id, r.project_id, r.category_id, r.title,
+              DATE_FORMAT(r.needed_by, '%Y-%m-%d') AS needed_by
        FROM requirements r
        JOIN projects p ON r.project_id = p.project_id
        WHERE r.requirement_id = ?
@@ -2017,6 +2047,34 @@ app.post('/requirements/:id/update', async (req, res) => {
       throw fail('Requirement not found.', 404);
     }
     const existingRequirement = existingRequirements[0];
+    const [linkedRfqs] = await connection.execute(
+      `SELECT rfq_id, status
+       FROM rfqs
+       WHERE requirement_id = ?
+       ORDER BY rfq_id
+       FOR UPDATE`,
+      [requirementId]
+    );
+    if (!canSetRequirementStatus(
+      status,
+      linkedRfqs.map(rfq => rfq.status)
+    )) {
+      throw fail(
+        'A requirement linked to a sent, closed, or awarded RFQ cannot be changed to DRAFT or CANCELLED.',
+        409
+      );
+    }
+    if (!canUpdateRequirementHeader(
+      linkedRfqs.map(rfq => rfq.status),
+      existingRequirement,
+      { title, needed_by: neededBy || null }
+    )) {
+      throw fail(
+        'Requirement title and Needed By cannot be changed while a linked RFQ is SENT, CLOSED, or AWARDED.',
+        409
+      );
+    }
+    const hasDownstreamRfq = linkedRfqs.length > 0;
 
     const [projects] = await connection.execute(
       `SELECT project_id
@@ -2086,11 +2144,6 @@ app.post('/requirements/:id/update', async (req, res) => {
       }
     }
 
-    const [rfqs] = await connection.execute(
-      'SELECT rfq_id FROM rfqs WHERE requirement_id = ? LIMIT 1',
-      [requirementId]
-    );
-    const hasDownstreamRfq = rfqs.length > 0;
     if (hasDownstreamRfq &&
         (Number(existingRequirement.project_id) !== projectId ||
          Number(existingRequirement.category_id) !== categoryId)) {
@@ -2390,12 +2443,6 @@ const toIdArray = (value) => {
   return [...new Set(arr.map(Number).filter(id => Number.isSafeInteger(id) && id >= 1))];
 };
 
-const isValidDateStr = (str) => {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(str)) return false;
-  const d = new Date(`${str}T00:00:00Z`);
-  return Number.isFinite(d.getTime()) && d.toISOString().slice(0, 10) === str;
-};
-
 // --- DRAFT RFQs ---
 
 app.get('/rfqs', async (req, res) => {
@@ -2421,7 +2468,12 @@ app.get('/rfqs', async (req, res) => {
       [req.contractor.companyId, req.contractor.membershipId]
     );
     res.render('rfqs', {
-      rfqs: rfqs.map(row => ({ ...row, is_draft: row.status === 'DRAFT' }))
+      rfqs: rfqs.map(row => ({
+        ...row,
+        is_draft: row.status === 'DRAFT',
+        is_sent: row.status === 'SENT',
+        status_class: rfqStatusBadgeClass(row.status)
+      }))
     });
   } catch (err) {
     console.error('RFQ list error:', err.code || err.message);
@@ -2472,7 +2524,7 @@ app.post('/rfqs', async (req, res) => {
   const deadline = String(req.body.response_deadline || '').trim();
   const providerIds = toIdArray(req.body.provider_ids);
 
-  if (!Number.isSafeInteger(requirementId) || requirementId < 1 || !title || title.length > 255 || !isValidDateStr(deadline)) {
+  if (!Number.isSafeInteger(requirementId) || requirementId < 1 || !title || title.length > 255 || !isValidCalendarDate(deadline)) {
     return res.status(400).send('Invalid RFQ input.');
   }
 
@@ -2563,13 +2615,57 @@ app.get('/rfqs/:id', async (req, res) => {
     );
 
     res.render('rfq-detail', {
-      rfq: { ...rfqs[0], is_draft: rfqs[0].status === 'DRAFT' },
+      rfq: {
+        ...rfqs[0],
+        ...rfqDetailStatusFlags(rfqs[0].status),
+        status_class: rfqStatusBadgeClass(rfqs[0].status)
+      },
       items: items.map(i => ({ ...i })),
       invitations: invitations.map(inv => ({ ...inv }))
     });
   } catch (err) {
     console.error('RFQ detail error:', err.code || err.message);
     res.status(500).send('Could not load RFQ detail.');
+  }
+});
+
+app.post('/rfqs/:id/send', async (req, res) => {
+  const rfqId = positiveRouteId(req.params.id);
+  if (!rfqId) {
+    return res.status(400).send('Invalid RFQ ID.');
+  }
+  try {
+    await issueRfq(db, {
+      rfqId,
+      companyId: req.contractor.companyId
+    });
+    return res.redirect(303, `/rfqs/${rfqId}?issued=1`);
+  } catch (error) {
+    if (error instanceof RfqLifecycleError) {
+      return res.status(error.status).send(error.message);
+    }
+    console.error('Issue RFQ error:', error.code || error.name);
+    return res.status(500).send('Could not issue this RFQ.');
+  }
+});
+
+app.post('/rfqs/:id/close', async (req, res) => {
+  const rfqId = positiveRouteId(req.params.id);
+  if (!rfqId) {
+    return res.status(400).send('Invalid RFQ ID.');
+  }
+  try {
+    await closeRfq(db, {
+      rfqId,
+      companyId: req.contractor.companyId
+    });
+    return res.redirect(303, `/rfqs/${rfqId}?closed=1`);
+  } catch (error) {
+    if (error instanceof RfqLifecycleError) {
+      return res.status(error.status).send(error.message);
+    }
+    console.error('Close RFQ error:', error.code || error.name);
+    return res.status(500).send('Could not close this RFQ.');
   }
 });
 
@@ -2617,7 +2713,7 @@ app.post('/rfqs/:id/update', async (req, res) => {
   const deadline = String(req.body.response_deadline || '').trim();
   const providerIds = toIdArray(req.body.provider_ids);
 
-  if (!Number.isSafeInteger(rfqId) || rfqId < 1 || !title || title.length > 255 || !isValidDateStr(deadline)) {
+  if (!Number.isSafeInteger(rfqId) || rfqId < 1 || !title || title.length > 255 || !isValidCalendarDate(deadline)) {
     return res.status(400).send('Invalid RFQ update input.');
   }
 

@@ -17,7 +17,13 @@
       <div class="mb-3">
         <label class="form-label">Requirement Title</label>
         <input type="text" name="title" class="form-control"
-               value="{{requirement.title}}" maxlength="255" required>
+               value="{{requirement.title}}" maxlength="255" required
+               {{#if requirement.header_locked}}readonly{{/if}}>
+        {{#if requirement.header_locked}}
+        <div class="form-text">
+          The title is locked while a linked RFQ is issued, closed, or awarded.
+        </div>
+        {{/if}}
       </div>
       <div class="mb-3">
         <label class="form-label">Project</label>
@@ -45,8 +51,18 @@
       </div>
       <div class="mb-3">
         <label class="form-label">Needed By</label>
+        {{#if requirement.header_locked}}
+        <input type="date" class="form-control"
+               value="{{requirement.needed_by}}" disabled>
+        <input type="hidden" name="needed_by"
+               value="{{requirement.needed_by}}">
+        <div class="form-text">
+          The date is locked while a linked RFQ is issued, closed, or awarded.
+        </div>
+        {{else}}
         <input type="date" name="needed_by" class="form-control"
                value="{{requirement.needed_by}}">
+        {{/if}}
       </div>
       <div class="mb-3">
         <label class="form-label">Status</label>
