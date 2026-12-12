@@ -4,6 +4,12 @@ const {
   performDummyVerification,
   verifyPassword
 } = require('./password-hash');
+const {
+  PROJECT_ROLE_CODES,
+  hasAnyAssignedProjectRole,
+  hasAnyProjectRole,
+  hasProjectRole
+} = require('./project-authorization');
 
 const SESSION_COOKIE = 'contractor.sid';
 const SESSION_LIFETIME_MS = 8 * 60 * 60 * 1000;
@@ -58,13 +64,15 @@ async function findContractorContexts(db, userId, context = {}) {
        AND cm.status = 'ACTIVE'
        AND c.status = 'ACTIVE'
        AND p.status = 'ACTIVE'
-       AND r.role_code = 'PROCUREMENT_OFFICER'
+       AND r.role_code IN (?, ?)
        AND r.scope = 'PROJECT'
        ${context.membershipId === undefined ? '' : 'AND cm.membership_id = ?'}
        ${context.companyId === undefined ? '' : 'AND cm.company_id = ?'}
      ORDER BY cm.company_id, cm.membership_id`,
     [
       userId,
+      PROJECT_ROLE_CODES.PROCUREMENT_OFFICER,
+      PROJECT_ROLE_CODES.PROJECT_MANAGER,
       ...(context.membershipId === undefined ? [] : [context.membershipId]),
       ...(context.companyId === undefined ? [] : [context.companyId])
     ]
@@ -186,34 +194,12 @@ function createContractorAuth(db) {
   }
 
   async function hasProjectAccess(contractor, projectId) {
-    if (!Number.isSafeInteger(Number(projectId)) || Number(projectId) < 1) {
-      return false;
-    }
-    const [rows] = await db.execute(
-      `SELECT 1
-       FROM projects p
-       JOIN project_assignments pa ON pa.project_id = p.project_id
-       JOIN company_memberships cm
-         ON cm.membership_id = pa.membership_id
-        AND cm.company_id = p.company_id
-       JOIN roles r ON r.role_id = pa.role_id
-       WHERE p.project_id = ?
-         AND p.company_id = ?
-         AND p.status = 'ACTIVE'
-         AND cm.membership_id = ?
-         AND cm.user_id = ?
-         AND cm.status = 'ACTIVE'
-         AND r.role_code = 'PROCUREMENT_OFFICER'
-         AND r.scope = 'PROJECT'
-       LIMIT 1`,
-      [
-        projectId,
-        contractor.companyId,
-        contractor.membershipId,
-        contractor.userId
-      ]
+    return hasProjectRole(
+      db,
+      contractor,
+      projectId,
+      PROJECT_ROLE_CODES.PROCUREMENT_OFFICER
     );
-    return rows.length === 1;
   }
 
   async function logout(req, res) {
@@ -223,7 +209,18 @@ function createContractorAuth(db) {
     return res.redirect(303, '/');
   }
 
-  return { hasProjectAccess, login, logout, requireContractor };
+  return {
+    hasAnyAssignedProjectRole: (contractor, roleCodes) =>
+      hasAnyAssignedProjectRole(db, contractor, roleCodes),
+    hasAnyProjectRole: (contractor, projectId, roleCodes, options) =>
+      hasAnyProjectRole(db, contractor, projectId, roleCodes, options),
+    hasProjectAccess,
+    hasProjectRole: (contractor, projectId, roleCode, options) =>
+      hasProjectRole(db, contractor, projectId, roleCode, options),
+    login,
+    logout,
+    requireContractor
+  };
 }
 
 module.exports = { createContractorAuth };

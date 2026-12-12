@@ -1,9 +1,9 @@
-<h2 class="h4 mb-3">Create Draft Quotation</h2>
+<h2 class="h4 mb-3">Create Draft Quotation (Multi-Item)</h2>
 
-<form method="POST" action="/quotations" class="card p-4">
+<form method="POST" action="/quotations" class="card p-4" id="quotation-new-form">
   <div class="mb-3">
     <label class="form-label">RFQ Invitation</label>
-    <select name="invitation_id" class="form-select" required>
+    <select name="invitation_id" id="invitation_select" class="form-select" required>
       <option value="">-- Select RFQ Invitation --</option>
       {{#each invitations}}
         <option value="{{this.invitation_id}}" {{#if this.selected}}selected{{/if}}>
@@ -11,20 +11,66 @@
         </option>
       {{/each}}
     </select>
+    <div class="form-text">Switching invitation reloads items for that RFQ: <code>/quotations/new?invitation_id=...</code></div>
+  </div>
+
+  <h3 class="h6 mt-2 mb-2">Line Items (TWD)</h3>
+  <p class="form-text">Leave both Offered Qty and Unit Price blank to omit an item. Offer at least one item; new quantities and prices may use up to two decimal places.</p>
+  <div class="table-responsive mb-3">
+    <table class="table table-bordered align-middle" id="quote-items-table">
+      <thead class="table-light">
+        <tr>
+          <th>Line</th>
+          <th>Description</th>
+          <th>Req. Qty</th>
+          <th>Unit</th>
+          <th>Offered Qty</th>
+          <th>Unit Price (TWD)</th>
+          <th>Subtotal (TWD)</th>
+          <th>Proposed Delivery</th>
+          <th>Item Note</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{#each lineItems}}
+        <tr class="quote-line-row">
+          <td>
+            {{this.line_no}}
+            <input type="hidden" name="requirement_item_id" value="{{this.requirement_item_id}}">
+          </td>
+          <td>{{this.item_description}}</td>
+          <td>{{this.required_qty}}</td>
+          <td>{{this.unit_code}}</td>
+          <td>
+            <input type="number" step="0.01" min="0.01" max="{{quantity_max}}" name="offered_quantity" class="form-control form-control-sm line-qty">
+          </td>
+          <td>
+            <input type="number" step="0.01" min="0" max="{{unit_price_max}}" name="unit_price_twd" class="form-control form-control-sm line-price">
+          </td>
+          <td class="line-subtotal text-end fw-semibold">0.00</td>
+          <td>
+            <input type="date" name="proposed_delivery_date" class="form-control form-control-sm">
+          </td>
+          <td>
+            <input type="text" name="item_note" class="form-control form-control-sm" maxlength="300">
+          </td>
+        </tr>
+        {{else}}
+        <tr><td colspan="9" class="text-center text-muted">Select an invitation with requirement items.</td></tr>
+        {{/each}}
+      </tbody>
+      <tfoot>
+        <tr>
+          <th colspan="6" class="text-end">Total Amount (TWD)</th>
+          <th class="text-end" id="quote-total-twd">0.00</th>
+          <th colspan="2"></th>
+        </tr>
+      </tfoot>
+    </table>
   </div>
 
   <div class="mb-3">
-    <label class="form-label">Offered Quantity</label>
-    <input type="number" step="0.001" min="0.001" name="offered_quantity" class="form-control" required>
-  </div>
-
-  <div class="mb-3">
-    <label class="form-label">Unit Price</label>
-    <input type="number" step="0.01" min="0" name="unit_price" class="form-control" required>
-  </div>
-
-  <div class="mb-3">
-    <label class="form-label">Notes</label>
+    <label class="form-label">Overall Notes</label>
     <input type="text" name="notes" class="form-control" maxlength="500">
   </div>
 
@@ -33,3 +79,65 @@
     <a href="/quotations" class="btn btn-secondary">Cancel</a>
   </div>
 </form>
+
+<script>
+(() => {
+  const parseQuantityMilli = value => {
+    const match = /^(\d+)(?:\.(\d{1,3}))?$/.exec(value.trim());
+    if (!match) return null;
+    return BigInt(match[1]) * 1000n +
+      BigInt((match[2] || '').padEnd(3, '0') || '0');
+  };
+  const parsePriceCents = value => {
+    const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(value.trim());
+    if (!match) return null;
+    return BigInt(match[1]) * 100n +
+      BigInt((match[2] || '').padEnd(2, '0') || '0');
+  };
+  const formatCents = cents =>
+    `${cents / 100n}.${String(cents % 100n).padStart(2, '0')}`;
+  const select = document.getElementById('invitation_select');
+  if (select) {
+    select.addEventListener('change', () => {
+      if (select.value) {
+        window.location.href = '/quotations/new?invitation_id=' + encodeURIComponent(select.value);
+      }
+    });
+  }
+
+  const recalc = () => {
+    let total = 0n;
+    let valid = true;
+    document.querySelectorAll('.quote-line-row').forEach(row => {
+      const quantityText = row.querySelector('.line-qty').value.trim();
+      const priceText = row.querySelector('.line-price').value.trim();
+      const cell = row.querySelector('.line-subtotal');
+      if (!quantityText && !priceText) {
+        cell.textContent = '0.00';
+        return;
+      }
+
+      const quantityMilli = parseQuantityMilli(quantityText);
+      const priceCents = parsePriceCents(priceText);
+      if (quantityMilli === null || quantityMilli === 0n ||
+          priceCents === null) {
+        valid = false;
+        cell.textContent = 'Check values';
+        return;
+      }
+
+      const subtotalCents =
+        (quantityMilli * priceCents + 500n) / 1000n;
+      cell.textContent = formatCents(subtotalCents);
+      total += subtotalCents;
+    });
+    const totalEl = document.getElementById('quote-total-twd');
+    if (totalEl) totalEl.textContent = valid ? formatCents(total) : 'Check values';
+  };
+
+  document.querySelectorAll('.line-qty, .line-price').forEach(el => {
+    el.addEventListener('input', recalc);
+  });
+  recalc();
+})();
+</script>

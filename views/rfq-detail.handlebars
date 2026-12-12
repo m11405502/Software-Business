@@ -1,6 +1,9 @@
 <div class="d-flex justify-content-between align-items-center mb-3">
   <h2 class="h4 mb-0">RFQ #{{rfq.rfq_id}}: {{rfq.title}}</h2>
-  <a href="/rfqs" class="btn btn-secondary">Back to RFQs</a>
+  <div class="d-flex gap-2">
+    <a href="/quotations" class="btn btn-outline-primary">Quotations</a>
+    <a href="/rfqs" class="btn btn-secondary">Back to RFQs</a>
+  </div>
 </div>
 
 {{#if rfq.is_sent}}
@@ -18,7 +21,7 @@
 
 <div class="d-flex gap-2 mb-4">
   {{#if rfq.is_draft}}
-    <form method="POST" action="/rfqs/{{rfq.rfq_id}}/send">
+    <form method="POST" action="/rfqs/{{rfq.rfq_id}}/send" onsubmit="return confirm('Issue this RFQ? It will be published for Supplier Workspace access. No email or notification will be sent.');">
       <button type="submit" class="btn btn-success">Issue RFQ</button>
     </form>
     <a href="/rfqs/{{rfq.rfq_id}}/edit" class="btn btn-outline-primary">Edit Draft</a>
@@ -58,7 +61,6 @@
     <tr>
       <th>Invitation ID</th>
       <th>Supplier</th>
-      <th>Action</th>
     </tr>
   </thead>
   <tbody>
@@ -66,10 +68,9 @@
     <tr>
       <td>#{{this.invitation_id}}</td>
       <td>{{this.provider_name}}</td>
-      <td><a href="/quotations/new?invitation_id={{this.invitation_id}}" class="btn btn-sm btn-outline-primary">Create Draft Quote</a></td>
     </tr>
     {{else}}
-    <tr><td colspan="3" class="text-muted">No suppliers invited.</td></tr>
+    <tr><td colspan="2" class="text-muted">No suppliers invited.</td></tr>
     {{/each}}
   </tbody>
 </table>

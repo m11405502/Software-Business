@@ -1,20 +1,133 @@
+{{#if quotation.read_only}}
+<h2 class="h4 mb-3">Quotation #{{quotation.quotation_id}}</h2>
+<div class="card p-4">
+  <p>
+    <strong>RFQ:</strong> #{{quotation.rfq_id}} - {{quotation.rfq_title}} |
+    <strong>Supplier:</strong> {{quotation.provider_name}} |
+    <strong>Status:</strong>
+    <span class="badge {{quotation.status_badge_class}}">{{quotation.status}}</span> |
+    <strong>Verification:</strong>
+    <span class="badge {{quotation.verification_badge_class}}">{{quotation.verification_status}}</span>
+  </p>
+  {{#if quotation.is_legacy}}
+    <div class="alert alert-warning" role="status">
+      This historical quotation has no item-level allocation. Its existing header values are preserved; no item lines were inferred.
+    </div>
+  {{/if}}
+  <div class="table-responsive mb-3">
+    <table class="table table-bordered align-middle">
+      <thead class="table-light">
+        <tr>
+          <th>Line</th>
+          <th>Description</th>
+          <th>Req. Qty</th>
+          <th>Unit</th>
+          <th>Offered Qty</th>
+          <th>Unit Price (TWD)</th>
+          <th>Subtotal (TWD)</th>
+          <th>Proposed Delivery</th>
+          <th>Item Note</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{#each lineItems}}
+        <tr>
+          <td>{{this.line_no}}</td>
+          <td>{{this.item_description}}</td>
+          <td>{{this.required_qty}}</td>
+          <td>{{this.unit_code}}</td>
+          <td>{{#if this.quotation_item_id}}{{this.offered_quantity}}{{else}}—{{/if}}</td>
+          <td>{{#if this.quotation_item_id}}{{this.unit_price_twd}}{{else}}—{{/if}}</td>
+          <td class="text-end">{{#if this.quotation_item_id}}{{this.subtotal_twd}}{{else}}—{{/if}}</td>
+          <td>{{this.proposed_delivery_date}}</td>
+          <td>{{this.item_note}}</td>
+        </tr>
+        {{else}}
+        <tr><td colspan="9" class="text-center text-muted">No requirement items.</td></tr>
+        {{/each}}
+      </tbody>
+      <tfoot>
+        <tr>
+          <th colspan="6" class="text-end">Total Amount (TWD)</th>
+          <th class="text-end">{{quotation.total_amount_twd}}</th>
+          <th colspan="2"></th>
+        </tr>
+      </tfoot>
+    </table>
+  </div>
+  <p><strong>Overall Notes:</strong> {{quotation.notes}}</p>
+  <a href="/quotations" class="btn btn-secondary align-self-start">Back to Quotations</a>
+</div>
+{{else}}
 <h2 class="h4 mb-3">Edit Draft Quotation #{{quotation.quotation_id}}</h2>
 
-<form method="POST" action="/quotations/{{quotation.quotation_id}}/update" class="card p-4">
-  <p><strong>RFQ:</strong> #{{quotation.rfq_id}} - {{quotation.rfq_title}} | <strong>Supplier:</strong> {{quotation.provider_name}}</p>
+<form method="POST" action="/quotations/{{quotation.quotation_id}}/update" class="card p-4" id="quotation-edit-form">
+  <p>
+    <strong>RFQ:</strong> #{{quotation.rfq_id}} - {{quotation.rfq_title}} |
+    <strong>Supplier:</strong> {{quotation.provider_name}} |
+    <strong>Verification:</strong> <span class="badge bg-info text-dark">{{quotation.verification_status}}</span>
+  </p>
+  {{#if quotation.is_legacy}}
+    <div class="alert alert-warning" role="status">
+      This historical quotation has no item-level allocation. No lines were inferred; add item details manually to convert it.
+    </div>
+  {{/if}}
 
-  <div class="mb-3">
-    <label class="form-label">Offered Quantity</label>
-    <input type="number" step="0.001" min="0.001" name="offered_quantity" class="form-control" value="{{quotation.offered_quantity}}" required>
+  <h3 class="h6 mt-2 mb-2">Line Items (TWD)</h3>
+  <p class="form-text">Leave both Offered Qty and Unit Price blank to omit an item. Offer at least one item; new quantities and prices may use up to two decimal places.</p>
+  <div class="table-responsive mb-3">
+    <table class="table table-bordered align-middle">
+      <thead class="table-light">
+        <tr>
+          <th>Line</th>
+          <th>Description</th>
+          <th>Req. Qty</th>
+          <th>Unit</th>
+          <th>Offered Qty</th>
+          <th>Unit Price (TWD)</th>
+          <th>Subtotal (TWD)</th>
+          <th>Proposed Delivery</th>
+          <th>Item Note</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{#each lineItems}}
+        <tr class="quote-line-row">
+          <td>
+            {{this.line_no}}
+            <input type="hidden" name="requirement_item_id" value="{{this.requirement_item_id}}">
+          </td>
+          <td>{{this.item_description}}</td>
+          <td>{{this.required_qty}}</td>
+          <td>{{this.unit_code}}</td>
+          <td>
+            <input type="number" step="{{#if this.has_legacy_precision}}any{{else}}0.01{{/if}}" min="0.01" max="{{../quantity_max}}" name="offered_quantity" class="form-control form-control-sm line-qty" value="{{this.offered_quantity}}">
+          </td>
+          <td>
+            <input type="number" step="0.01" min="0" max="{{../unit_price_max}}" name="unit_price_twd" class="form-control form-control-sm line-price" value="{{this.unit_price_twd}}">
+          </td>
+          <td class="line-subtotal text-end fw-semibold">{{this.subtotal_twd}}</td>
+          <td>
+            <input type="date" name="proposed_delivery_date" class="form-control form-control-sm" value="{{this.proposed_delivery_date}}">
+          </td>
+          <td>
+            <input type="text" name="item_note" class="form-control form-control-sm" maxlength="300" value="{{this.item_note}}">
+          </td>
+        </tr>
+        {{/each}}
+      </tbody>
+      <tfoot>
+        <tr>
+          <th colspan="6" class="text-end">Total Amount (TWD)</th>
+          <th class="text-end" id="quote-total-twd">{{quotation.total_amount_twd}}</th>
+          <th colspan="2"></th>
+        </tr>
+      </tfoot>
+    </table>
   </div>
 
   <div class="mb-3">
-    <label class="form-label">Unit Price</label>
-    <input type="number" step="0.01" min="0" name="unit_price" class="form-control" value="{{quotation.unit_price}}" required>
-  </div>
-
-  <div class="mb-3">
-    <label class="form-label">Notes</label>
+    <label class="form-label">Overall Notes</label>
     <input type="text" name="notes" class="form-control" maxlength="500" value="{{quotation.notes}}">
   </div>
 
@@ -23,3 +136,57 @@
     <a href="/quotations" class="btn btn-secondary">Cancel</a>
   </div>
 </form>
+
+<script>
+(() => {
+  const parseQuantityMilli = value => {
+    const match = /^(\d+)(?:\.(\d{1,3}))?$/.exec(value.trim());
+    if (!match) return null;
+    return BigInt(match[1]) * 1000n +
+      BigInt((match[2] || '').padEnd(3, '0') || '0');
+  };
+  const parsePriceCents = value => {
+    const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(value.trim());
+    if (!match) return null;
+    return BigInt(match[1]) * 100n +
+      BigInt((match[2] || '').padEnd(2, '0') || '0');
+  };
+  const formatCents = cents =>
+    `${cents / 100n}.${String(cents % 100n).padStart(2, '0')}`;
+  const recalc = () => {
+    let total = 0n;
+    let valid = true;
+    document.querySelectorAll('.quote-line-row').forEach(row => {
+      const quantityText = row.querySelector('.line-qty').value.trim();
+      const priceText = row.querySelector('.line-price').value.trim();
+      const cell = row.querySelector('.line-subtotal');
+      if (!quantityText && !priceText) {
+        cell.textContent = '0.00';
+        return;
+      }
+
+      const quantityMilli = parseQuantityMilli(quantityText);
+      const priceCents = parsePriceCents(priceText);
+      if (quantityMilli === null || quantityMilli === 0n ||
+          priceCents === null) {
+        valid = false;
+        cell.textContent = 'Check values';
+        return;
+      }
+
+      const subtotalCents =
+        (quantityMilli * priceCents + 500n) / 1000n;
+      cell.textContent = formatCents(subtotalCents);
+      total += subtotalCents;
+    });
+    const totalEl = document.getElementById('quote-total-twd');
+    if (totalEl) totalEl.textContent = valid ? formatCents(total) : 'Check values';
+  };
+
+  document.querySelectorAll('.line-qty, .line-price').forEach(el => {
+    el.addEventListener('input', recalc);
+  });
+  recalc();
+})();
+</script>
+{{/if}}
