@@ -9,9 +9,10 @@
       <th>Quote ID</th>
       <th>RFQ</th>
       <th>Supplier</th>
-      <th>Offered Qty</th>
-      <th>Unit Price</th>
+      <th>Items</th>
+      <th>Total (TWD)</th>
       <th>Status</th>
+      <th>Verification</th>
       <th>Actions</th>
     </tr>
   </thead>
@@ -21,22 +22,40 @@
       <td>{{this.quotation_id}}</td>
       <td>#{{this.rfq_id}} - {{this.rfq_title}}</td>
       <td>{{this.provider_name}}</td>
-      <td>{{this.offered_quantity}}</td>
-      <td>{{this.unit_price}}</td>
+      <td>{{this.item_count}}</td>
+      <td class="text-end">{{this.display_total_twd}}</td>
       <td><span class="badge bg-secondary">{{this.status}}</span></td>
-      <td class="d-flex gap-2">
+      <td><span class="badge bg-info text-dark">{{this.verification_status}}</span></td>
+      <td class="d-flex flex-wrap gap-1">
         {{#if this.is_draft}}
-          <a href="/quotations/{{this.quotation_id}}/edit" class="btn btn-sm btn-outline-primary">Edit</a>
-          <form method="POST" action="/quotations/{{this.quotation_id}}/delete" onsubmit="return confirm('Delete this draft quotation?');">
-            <button type="submit" class="btn btn-sm btn-outline-danger">Delete</button>
-          </form>
+        <a href="/quotations/{{this.quotation_id}}/edit" class="btn btn-sm btn-outline-primary">Edit</a>
+        <form method="POST" action="/quotations/{{this.quotation_id}}/submit" onsubmit="return confirm('Submit this quotation to PM for verification?');">
+          <button type="submit" class="btn btn-sm btn-success">Submit</button>
+        </form>
+        <form method="POST" action="/quotations/{{this.quotation_id}}/delete" onsubmit="return confirm('Delete this draft quotation?');">
+          <button type="submit" class="btn btn-sm btn-outline-danger">Delete</button>
+        </form>
+        {{else if this.is_pending_pm}}
+        <form method="POST" action="/quotations/{{this.quotation_id}}/verify" class="d-inline">
+          <input type="hidden" name="decision" value="VERIFIED">
+          <button type="submit" class="btn btn-sm btn-primary">PM Verify</button>
+        </form>
+        <form method="POST" action="/quotations/{{this.quotation_id}}/verify" class="d-flex gap-1" onsubmit="return confirm('Reject this quotation?');">
+          <input type="hidden" name="decision" value="REJECTED">
+          <input type="text" name="verified_note" class="form-control form-control-sm" placeholder="Reject reason" required style="width: 130px;">
+          <button type="submit" class="btn btn-sm btn-outline-danger">Reject</button>
+        </form>
+        {{else if this.is_rejected}}
+        <form method="POST" action="/quotations/{{this.quotation_id}}/reopen-draft">
+          <button type="submit" class="btn btn-sm btn-warning">Revise Draft</button>
+        </form>
         {{else}}
-          <span class="text-muted small">Submitted</span>
+        <span class="text-success small fw-semibold">Ready for Award</span>
         {{/if}}
       </td>
     </tr>
     {{else}}
-    <tr><td colspan="7" class="text-center text-muted">No quotations found.</td></tr>
+    <tr><td colspan="8" class="text-center text-muted">No quotations found.</td></tr>
     {{/each}}
   </tbody>
 </table>
