@@ -1,6 +1,14 @@
 <div class="d-flex justify-content-between align-items-center mb-3">
   <h2 class="h4 mb-0">RFQ #{{rfq.rfq_id}}: {{rfq.title}}</h2>
-  <a href="/rfqs" class="btn btn-secondary">Back to RFQs</a>
+  <div class="d-flex gap-2">
+    {{#if rfq.is_draft}}
+      <a href="/rfqs/{{rfq.rfq_id}}/edit" class="btn btn-outline-primary">Edit Draft</a>
+      <form method="POST" action="/rfqs/{{rfq.rfq_id}}/send" onsubmit="return confirm('Send this RFQ? Once sent, it cannot be edited or deleted.');">
+        <button type="submit" class="btn btn-success">Send RFQ</button>
+      </form>
+    {{/if}}
+    <a href="/rfqs" class="btn btn-secondary">Back to RFQs</a>
+  </div>
 </div>
 
 <div class="card p-4 mb-4">
