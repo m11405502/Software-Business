@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createContractorAuth } = require('../contractor-auth');
 const { hashPassword } = require('../password-hash');
+const { PROJECT_ROLE_CODES } = require('../project-authorization');
 
 function responseStub() {
   return {
@@ -33,13 +34,18 @@ function responseStub() {
 test('contractor login creates a session and logout invalidates it', async () => {
   const passwordHash = await hashPassword('isolated-local-password');
   const db = {
-    async execute(sql) {
+    async execute(sql, params) {
       if (sql.includes('FROM users')) {
         return [[{
           user_id: 42,
           password_hash: passwordHash
         }]];
       }
+      assert.match(sql, /r\.role_code IN \(\?, \?\)/);
+      assert.deepEqual(params.slice(1, 3), [
+        PROJECT_ROLE_CODES.PROCUREMENT_OFFICER,
+        PROJECT_ROLE_CODES.PROJECT_MANAGER
+      ]);
       return [[{
         membership_id: 7,
         company_id: 3,

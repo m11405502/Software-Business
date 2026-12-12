@@ -2,6 +2,30 @@ const { engine } = require('express-handlebars');
 const express = require('express');
 const db = require('./db');
 const { createContractorAuth } = require('./contractor-auth');
+const {
+  RfqLifecycleError,
+  canSetRequirementStatus,
+  canUpdateRequirementHeader,
+  closeRfq,
+  isValidCalendarDate,
+  issueRfq,
+  rfqDetailStatusFlags
+} = require('./rfq-lifecycle');
+const {
+  calculateLegacyHeaderTotal,
+  calculateStoredLineSubtotal,
+  calculateStoredQuotationTotal,
+  classifyCoverage,
+  formatStoredMoney
+} = require('./quotation-domain');
+const {
+  QuotationLifecycleError,
+  verifyQuotation
+} = require('./quotation-lifecycle');
+const {
+  PROJECT_ROLE_CODES,
+  hasAnyProjectRole
+} = require('./project-authorization');
 
 const app = express();
 app.use(express.urlencoded({ extended: true }));
@@ -23,6 +47,17 @@ const isValidRequiredQuantity = value =>
   REQUIRED_QUANTITY_PATTERN.test(value) &&
   Number(value) >= 0.01 &&
   Number(value) <= MAX_REQUIRED_QUANTITY;
+const rfqStatusBadgeClass = status => ({
+  DRAFT: 'bg-secondary',
+  SENT: 'bg-primary',
+  CLOSED: 'bg-dark',
+  AWARDED: 'bg-success',
+  CANCELLED: 'bg-danger'
+}[status] || 'bg-secondary');
+const positiveRouteId = value =>
+  typeof value === 'string' && /^[1-9]\d*$/.test(value) &&
+  Number.isSafeInteger(Number(value))
+    ? Number(value) : null;
 
 const supplierIds = value => {
   const values = value === undefined ? [] :
@@ -79,6 +114,12 @@ app.get(
   contractorAuth.requireContractor,
   async (req, res) => {
     try {
+      if (!await contractorAuth.hasAnyAssignedProjectRole(
+        req.contractor,
+        [PROJECT_ROLE_CODES.PROCUREMENT_OFFICER]
+      )) {
+        return res.status(403).send('Project access is not authorized.');
+      }
       const companyId = req.contractor.companyId;
       const membershipId = req.contractor.membershipId;
       const [rows] = await db.execute(
@@ -144,6 +185,22 @@ app.use(
   ['/suppliers', '/requirements', '/rfqs', '/quotations', '/resources'],
   contractorAuth.requireContractor
 );
+
+app.use(['/suppliers', '/resources'], async (req, res, next) => {
+  try {
+    if (!await contractorAuth.hasAnyAssignedProjectRole(
+      req.contractor,
+      [PROJECT_ROLE_CODES.PROCUREMENT_OFFICER]
+    )) {
+      return res.status(403).send('Project access is not authorized.');
+    }
+    return next();
+  } catch (error) {
+    console.error('Procurement authorization error:',
+      error.code || error.name);
+    return res.status(500).send('Could not verify project access.');
+  }
+});
 
 app.use('/requirements', async (req, res, next) => {
   try {
@@ -344,9 +401,19 @@ app.use('/quotations', async (req, res, next) => {
       ]
     );
     if (!quotations.length) return res.status(404).send('Quotation not found.');
-    if (!await contractorAuth.hasProjectAccess(
+    let roleCodes = [PROJECT_ROLE_CODES.PROCUREMENT_OFFICER];
+    if (req.method === 'POST' && /^\/[^/]+\/verify$/.test(path)) {
+      roleCodes = [PROJECT_ROLE_CODES.PROJECT_MANAGER];
+    } else if (req.method === 'GET' && /^\/[^/]+\/edit$/.test(path)) {
+      roleCodes = [
+        PROJECT_ROLE_CODES.PROCUREMENT_OFFICER,
+        PROJECT_ROLE_CODES.PROJECT_MANAGER
+      ];
+    }
+    if (!await contractorAuth.hasAnyProjectRole(
       req.contractor,
-      quotations[0].project_id
+      quotations[0].project_id,
+      roleCodes
     )) {
       return res.status(403).send('Project access is not authorized.');
     }
@@ -1723,7 +1790,13 @@ app.get('/requirements/:id/edit', async (req, res) => {
          r.category_id,
          r.title,
          DATE_FORMAT(r.needed_by, '%Y-%m-%d') AS needed_by,
-         r.status
+         r.status,
+         EXISTS (
+           SELECT 1
+           FROM rfqs locked_rfq
+           WHERE locked_rfq.requirement_id = r.requirement_id
+             AND locked_rfq.status IN ('SENT', 'CLOSED', 'AWARDED')
+         ) AS header_locked
        FROM requirements r
        JOIN projects p ON r.project_id = p.project_id
        WHERE r.requirement_id = ?
@@ -1800,7 +1873,10 @@ app.get('/requirements/:id/edit', async (req, res) => {
     );
 
     res.render('requirement-edit', {
-      requirement,
+      requirement: {
+        ...requirement,
+        header_locked: Number(requirement.header_locked) === 1
+      },
       projects: projects.map(p => ({
         ...p,
         selected: Number(p.project_id) ===
@@ -2004,7 +2080,8 @@ app.post('/requirements/:id/update', async (req, res) => {
     await connection.beginTransaction();
 
     const [existingRequirements] = await connection.execute(
-      `SELECT r.requirement_id, r.project_id, r.category_id
+      `SELECT r.requirement_id, r.project_id, r.category_id, r.title,
+              DATE_FORMAT(r.needed_by, '%Y-%m-%d') AS needed_by
        FROM requirements r
        JOIN projects p ON r.project_id = p.project_id
        WHERE r.requirement_id = ?
@@ -2017,6 +2094,34 @@ app.post('/requirements/:id/update', async (req, res) => {
       throw fail('Requirement not found.', 404);
     }
     const existingRequirement = existingRequirements[0];
+    const [linkedRfqs] = await connection.execute(
+      `SELECT rfq_id, status
+       FROM rfqs
+       WHERE requirement_id = ?
+       ORDER BY rfq_id
+       FOR UPDATE`,
+      [requirementId]
+    );
+    if (!canSetRequirementStatus(
+      status,
+      linkedRfqs.map(rfq => rfq.status)
+    )) {
+      throw fail(
+        'A requirement linked to a sent, closed, or awarded RFQ cannot be changed to DRAFT or CANCELLED.',
+        409
+      );
+    }
+    if (!canUpdateRequirementHeader(
+      linkedRfqs.map(rfq => rfq.status),
+      existingRequirement,
+      { title, needed_by: neededBy || null }
+    )) {
+      throw fail(
+        'Requirement title and Needed By cannot be changed while a linked RFQ is SENT, CLOSED, or AWARDED.',
+        409
+      );
+    }
+    const hasDownstreamRfq = linkedRfqs.length > 0;
 
     const [projects] = await connection.execute(
       `SELECT project_id
@@ -2086,11 +2191,6 @@ app.post('/requirements/:id/update', async (req, res) => {
       }
     }
 
-    const [rfqs] = await connection.execute(
-      'SELECT rfq_id FROM rfqs WHERE requirement_id = ? LIMIT 1',
-      [requirementId]
-    );
-    const hasDownstreamRfq = rfqs.length > 0;
     if (hasDownstreamRfq &&
         (Number(existingRequirement.project_id) !== projectId ||
          Number(existingRequirement.category_id) !== categoryId)) {
@@ -2390,12 +2490,6 @@ const toIdArray = (value) => {
   return [...new Set(arr.map(Number).filter(id => Number.isSafeInteger(id) && id >= 1))];
 };
 
-const isValidDateStr = (str) => {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(str)) return false;
-  const d = new Date(`${str}T00:00:00Z`);
-  return Number.isFinite(d.getTime()) && d.toISOString().slice(0, 10) === str;
-};
-
 // --- DRAFT RFQs ---
 
 app.get('/rfqs', async (req, res) => {
@@ -2421,7 +2515,12 @@ app.get('/rfqs', async (req, res) => {
       [req.contractor.companyId, req.contractor.membershipId]
     );
     res.render('rfqs', {
-      rfqs: rfqs.map(row => ({ ...row, is_draft: row.status === 'DRAFT' }))
+      rfqs: rfqs.map(row => ({
+        ...row,
+        is_draft: row.status === 'DRAFT',
+        is_sent: row.status === 'SENT',
+        status_class: rfqStatusBadgeClass(row.status)
+      }))
     });
   } catch (err) {
     console.error('RFQ list error:', err.code || err.message);
@@ -2472,7 +2571,7 @@ app.post('/rfqs', async (req, res) => {
   const deadline = String(req.body.response_deadline || '').trim();
   const providerIds = toIdArray(req.body.provider_ids);
 
-  if (!Number.isSafeInteger(requirementId) || requirementId < 1 || !title || title.length > 255 || !isValidDateStr(deadline)) {
+  if (!Number.isSafeInteger(requirementId) || requirementId < 1 || !title || title.length > 255 || !isValidCalendarDate(deadline)) {
     return res.status(400).send('Invalid RFQ input.');
   }
 
@@ -2563,13 +2662,57 @@ app.get('/rfqs/:id', async (req, res) => {
     );
 
     res.render('rfq-detail', {
-      rfq: { ...rfqs[0], is_draft: rfqs[0].status === 'DRAFT' },
+      rfq: {
+        ...rfqs[0],
+        ...rfqDetailStatusFlags(rfqs[0].status),
+        status_class: rfqStatusBadgeClass(rfqs[0].status)
+      },
       items: items.map(i => ({ ...i })),
       invitations: invitations.map(inv => ({ ...inv }))
     });
   } catch (err) {
     console.error('RFQ detail error:', err.code || err.message);
     res.status(500).send('Could not load RFQ detail.');
+  }
+});
+
+app.post('/rfqs/:id/send', async (req, res) => {
+  const rfqId = positiveRouteId(req.params.id);
+  if (!rfqId) {
+    return res.status(400).send('Invalid RFQ ID.');
+  }
+  try {
+    await issueRfq(db, {
+      rfqId,
+      companyId: req.contractor.companyId
+    });
+    return res.redirect(303, `/rfqs/${rfqId}?issued=1`);
+  } catch (error) {
+    if (error instanceof RfqLifecycleError) {
+      return res.status(error.status).send(error.message);
+    }
+    console.error('Issue RFQ error:', error.code || error.name);
+    return res.status(500).send('Could not issue this RFQ.');
+  }
+});
+
+app.post('/rfqs/:id/close', async (req, res) => {
+  const rfqId = positiveRouteId(req.params.id);
+  if (!rfqId) {
+    return res.status(400).send('Invalid RFQ ID.');
+  }
+  try {
+    await closeRfq(db, {
+      rfqId,
+      companyId: req.contractor.companyId
+    });
+    return res.redirect(303, `/rfqs/${rfqId}?closed=1`);
+  } catch (error) {
+    if (error instanceof RfqLifecycleError) {
+      return res.status(error.status).send(error.message);
+    }
+    console.error('Close RFQ error:', error.code || error.name);
+    return res.status(500).send('Could not close this RFQ.');
   }
 });
 
@@ -2617,7 +2760,7 @@ app.post('/rfqs/:id/update', async (req, res) => {
   const deadline = String(req.body.response_deadline || '').trim();
   const providerIds = toIdArray(req.body.provider_ids);
 
-  if (!Number.isSafeInteger(rfqId) || rfqId < 1 || !title || title.length > 255 || !isValidDateStr(deadline)) {
+  if (!Number.isSafeInteger(rfqId) || rfqId < 1 || !title || title.length > 255 || !isValidCalendarDate(deadline)) {
     return res.status(400).send('Invalid RFQ update input.');
   }
 
@@ -2729,162 +2872,12 @@ app.post('/rfqs/:id/delete', async (req, res) => {
   }
 });
 
-app.post('/rfqs/:id/send', async (req, res) => {
-  const rfqId = Number(req.params.id);
-  const companyId = req.contractor.companyId;
-
-  if (!Number.isSafeInteger(rfqId) || rfqId < 1) {
-    return res.status(400).send('Invalid RFQ ID.');
-  }
-
-  let connection;
-  try {
-    connection = await db.getConnection();
-    await connection.beginTransaction();
-
-    const [rfqs] = await connection.execute(
-      `SELECT rfq_id, status
-       FROM rfqs
-       WHERE rfq_id = ? AND company_id = ?
-       FOR UPDATE`,
-      [rfqId, companyId]
-    );
-
-    if (rfqs.length === 0) {
-      await connection.rollback();
-      return res.status(404).send('RFQ not found.');
-    }
-
-    if (rfqs[0].status !== 'DRAFT') {
-      await connection.rollback();
-      return res.status(409).send('Only DRAFT RFQs can be sent.');
-    }
-
-    const [invitations] = await connection.execute(
-      `SELECT invitation_id
-       FROM rfq_invitations
-       WHERE rfq_id = ?
-       LIMIT 1`,
-      [rfqId]
-    );
-
-    if (invitations.length === 0) {
-      await connection.rollback();
-      return res.status(400).send('Invite at least one supplier before sending an RFQ.');
-    }
-
-    await connection.execute(
-      `UPDATE rfqs
-       SET status = 'SENT'
-       WHERE rfq_id = ? AND company_id = ? AND status = 'DRAFT'`,
-      [rfqId, companyId]
-    );
-
-    await connection.commit();
-    return res.redirect(303, `/rfqs/${rfqId}`);
-  } catch (err) {
-    if (connection) await connection.rollback();
-    console.error('Send RFQ error:', err.code || err.message);
-    return res.status(500).send('Could not send RFQ.');
-  } finally {
-    if (connection) connection.release();
-  }
-});
-
 // --- QUOTATIONS (MULTI-ITEM) ---
-
-const parsePositiveNumber = (val, { allowZero = false, max = 999999999999 } = {}) => {
-  const num = Number(val);
-  if (!Number.isFinite(num) || num > max) return null;
-  if (allowZero ? num < 0 : num <= 0) return null;
-  return Math.round(num * 1000) / 1000;
-};
-
-const roundMoney = (val) => Math.round(Number(val) * 100) / 100;
-
-const parseOptionalDate = (val) => {
-  const clean = typeof val === 'string' ? val.trim() : '';
-  if (!clean) return null;
-  return isValidDateStr(clean) ? clean : NaN;
-};
-
-const toFieldArray = (body, key) => {
-  const raw = body[key] ?? body[`${key}[]`];
-  if (raw === undefined) return [];
-  return Array.isArray(raw) ? raw : [raw];
-};
-
-function buildQuotationLineItems(body, allowedRequirementItemIds) {
-  const reqItemIds = toFieldArray(body, 'requirement_item_id');
-  const qtys = toFieldArray(body, 'offered_quantity');
-  const prices = toFieldArray(body, 'unit_price_twd');
-  const dates = toFieldArray(body, 'proposed_delivery_date');
-  const notes = toFieldArray(body, 'item_note');
-
-  if (
-    reqItemIds.length === 0 ||
-    reqItemIds.length !== qtys.length ||
-    reqItemIds.length !== prices.length
-  ) {
-    return { error: 'Please provide quotation line items for the RFQ items.' };
-  }
-
-  const seen = new Set();
-  const parsed = [];
-  let totalAmountTwd = 0;
-
-  for (let i = 0; i < reqItemIds.length; i++) {
-    const reqItemId = Number(reqItemIds[i]);
-    const qty = parsePositiveNumber(qtys[i], { allowZero: false });
-    const unitPriceTwd = parsePositiveNumber(prices[i], { allowZero: true });
-    const deliveryDate = parseOptionalDate(dates[i] ?? '');
-    const itemNote = typeof notes[i] === 'string' ? notes[i].trim() : '';
-
-    if (!Number.isSafeInteger(reqItemId) || reqItemId < 1 || seen.has(reqItemId)) {
-      return { error: `Invalid requirement item on line ${i + 1}.` };
-    }
-    if (!allowedRequirementItemIds.has(reqItemId)) {
-      return { error: `Requirement item #${reqItemId} does not belong to this RFQ.` };
-    }
-    if (qty === null) {
-      return { error: `Invalid offered quantity on line ${i + 1}.` };
-    }
-    if (unitPriceTwd === null) {
-      return { error: `Invalid TWD unit price on line ${i + 1}.` };
-    }
-    if (Number.isNaN(deliveryDate)) {
-      return { error: `Invalid proposed delivery date on line ${i + 1}.` };
-    }
-    if (itemNote.length > 300) {
-      return { error: `Item note is too long on line ${i + 1}.` };
-    }
-
-    seen.add(reqItemId);
-    const subtotalTwd = roundMoney(qty * unitPriceTwd);
-    totalAmountTwd = roundMoney(totalAmountTwd + subtotalTwd);
-
-    parsed.push({
-      requirementItemId: reqItemId,
-      offeredQuantity: qty,
-      unitPriceTwd,
-      subtotalTwd,
-      proposedDeliveryDate: deliveryDate,
-      itemNote: itemNote || null
-    });
-  }
-
-  if (parsed.length !== allowedRequirementItemIds.size) {
-    return { error: 'All RFQ items must be quoted.' };
-  }
-
-  return { items: parsed, totalAmountTwd };
-}
 
 app.get('/quotations', async (req, res) => {
   try {
     const [quotations] = await db.execute(
       `SELECT q.quotation_id,
-              q.total_amount_twd,
               q.offered_quantity,
               q.unit_price,
               q.status,
@@ -2892,7 +2885,26 @@ app.get('/quotations', async (req, res) => {
               r.rfq_id,
               r.title AS rfq_title,
               pr.provider_name,
-              COUNT(qi.quotation_item_id) AS item_count
+              COUNT(DISTINCT qi.quotation_item_id) AS item_count,
+              COUNT(DISTINCT valid_item.item_id) AS valid_item_count,
+              COUNT(DISTINCT required_item.item_id) AS required_item_count,
+              EXISTS (
+                SELECT 1
+                FROM project_assignments pm_assignment
+                JOIN company_memberships pm_membership
+                  ON pm_membership.membership_id = pm_assignment.membership_id
+                 AND pm_membership.company_id = p.company_id
+                JOIN roles pm_role ON pm_role.role_id = pm_assignment.role_id
+                WHERE pm_assignment.project_id = p.project_id
+                  AND pm_assignment.membership_id = ?
+                  AND pm_membership.user_id = ?
+                  AND pm_membership.status = 'ACTIVE'
+                  AND pm_role.role_code = ?
+                  AND pm_role.scope = 'PROJECT'
+              ) AS can_verify,
+              (SELECT SUM(ROUND(item_total.offered_quantity * item_total.unit_price_twd, 2))
+               FROM quotation_items item_total
+               WHERE item_total.quotation_id = q.quotation_id) AS calculated_item_total
        FROM quotations q
        JOIN rfq_invitations inv ON q.invitation_id = inv.invitation_id
        JOIN rfqs r ON inv.rfq_id = r.rfq_id
@@ -2900,32 +2912,78 @@ app.get('/quotations', async (req, res) => {
        JOIN projects p ON p.project_id = req.project_id
        JOIN providers pr ON inv.provider_id = pr.provider_id
        LEFT JOIN quotation_items qi ON qi.quotation_id = q.quotation_id
+       LEFT JOIN requirement_items valid_item
+         ON valid_item.item_id = qi.requirement_item_id
+        AND valid_item.requirement_id = req.requirement_id
+       LEFT JOIN requirement_items required_item
+         ON required_item.requirement_id = req.requirement_id
        WHERE r.company_id = ? AND p.status = 'ACTIVE'
          AND EXISTS (
            SELECT 1
            FROM project_assignments pa
+           JOIN company_memberships assigned_membership
+             ON assigned_membership.membership_id = pa.membership_id
+            AND assigned_membership.company_id = p.company_id
            JOIN roles assigned_role ON assigned_role.role_id = pa.role_id
            WHERE pa.project_id = p.project_id
              AND pa.membership_id = ?
-             AND assigned_role.role_code = 'PROCUREMENT_OFFICER'
+             AND assigned_membership.user_id = ?
+             AND assigned_membership.status = 'ACTIVE'
+             AND assigned_role.role_code IN (?, ?)
              AND assigned_role.scope = 'PROJECT'
          )
-       GROUP BY q.quotation_id, q.total_amount_twd, q.offered_quantity,
+       GROUP BY q.quotation_id, q.offered_quantity,
                 q.unit_price, q.status, q.verification_status,
-                r.rfq_id, r.title, pr.provider_name
+                r.rfq_id, r.title, pr.provider_name, req.requirement_id,
+                p.project_id
        ORDER BY q.quotation_id DESC`,
-      [req.contractor.companyId, req.contractor.membershipId]
+      [
+        req.contractor.membershipId,
+        req.contractor.userId,
+        PROJECT_ROLE_CODES.PROJECT_MANAGER,
+        req.contractor.companyId,
+        req.contractor.membershipId,
+        req.contractor.userId,
+        PROJECT_ROLE_CODES.PROCUREMENT_OFFICER,
+        PROJECT_ROLE_CODES.PROJECT_MANAGER
+      ]
     );
 
     res.render('quotations', {
       quotations: quotations.map(row => ({
         ...row,
         is_draft: row.status === 'DRAFT',
-        is_pending_pm: row.status === 'SUBMITTED' && row.verification_status === 'PENDING_PM',
-        is_rejected: row.status === 'SUBMITTED' && row.verification_status === 'REJECTED',
+        is_pending_pm: row.status === 'SUBMITTED' &&
+          row.verification_status === 'PENDING_PM',
+        can_verify: Number(row.can_verify) === 1 &&
+          row.status === 'SUBMITTED' &&
+          row.verification_status === 'PENDING_PM',
+        coverage_label: ({
+          NO_LINE_ITEMS: 'No line items (legacy/incomplete)',
+          INVALID: 'Invalid item references',
+          COMPLETE: 'Complete coverage (not an award decision)',
+          PARTIAL: 'Partial offer'
+        })[classifyCoverage(
+          Number(row.item_count),
+          Number(row.valid_item_count),
+          Number(row.required_item_count)
+        )],
         display_total_twd: Number(row.item_count) > 0
-          ? Number(row.total_amount_twd).toFixed(2)
-          : roundMoney(Number(row.offered_quantity || 0) * Number(row.unit_price || 0)).toFixed(2)
+          ? formatStoredMoney(row.calculated_item_total) || 'Invalid amount'
+          : calculateLegacyHeaderTotal(
+            row.offered_quantity || 0,
+            row.unit_price || 0
+          ) || 'Invalid historical amount',
+        status_badge_class: ({
+          DRAFT: 'bg-secondary',
+          SUBMITTED: 'bg-primary'
+        })[row.status] || 'bg-secondary',
+        verification_badge_class: ({
+          UNVERIFIED: 'bg-secondary',
+          PENDING_PM: 'bg-warning text-dark',
+          VERIFIED: 'bg-success',
+          REJECTED: 'bg-danger'
+        })[row.verification_status] || 'bg-secondary'
       }))
     });
   } catch (err) {
@@ -2934,145 +2992,16 @@ app.get('/quotations', async (req, res) => {
   }
 });
 
-app.get('/quotations/new', async (req, res) => {
-  const preselectedId = Number(req.query.invitation_id);
-  try {
-    const [invitations] = await db.execute(
-      `SELECT inv.invitation_id, r.rfq_id, r.requirement_id, r.title AS rfq_title, pr.provider_name
-       FROM rfq_invitations inv
-       JOIN rfqs r ON inv.rfq_id = r.rfq_id
-       JOIN requirements req ON req.requirement_id = r.requirement_id
-       JOIN projects p ON p.project_id = req.project_id
-       JOIN providers pr ON inv.provider_id = pr.provider_id
-       WHERE r.company_id = ? AND p.status = 'ACTIVE'
-         AND EXISTS (
-           SELECT 1
-           FROM project_assignments pa
-           JOIN roles assigned_role ON assigned_role.role_id = pa.role_id
-           WHERE pa.project_id = p.project_id
-             AND pa.membership_id = ?
-             AND assigned_role.role_code = 'PROCUREMENT_OFFICER'
-             AND assigned_role.scope = 'PROJECT'
-         )
-       ORDER BY inv.invitation_id DESC`,
-      [req.contractor.companyId, req.contractor.membershipId]
-    );
-
-    const activeInvId = Number.isSafeInteger(preselectedId) && preselectedId >= 1
-      ? preselectedId
-      : (invitations[0] ? Number(invitations[0].invitation_id) : null);
-
-    let lineItems = [];
-    if (activeInvId) {
-      const matchedInv = invitations.find(i => Number(i.invitation_id) === activeInvId);
-      if (matchedInv) {
-        const [items] = await db.execute(
-          `SELECT ri.item_id AS requirement_item_id, ri.line_no,
-                  ri.item_description, ri.required_qty, u.unit_code
-           FROM requirement_items ri
-           JOIN units u ON ri.unit_id = u.unit_id
-           WHERE ri.requirement_id = ?
-           ORDER BY ri.line_no`,
-          [matchedInv.requirement_id]
-        );
-        lineItems = items.map(item => ({ ...item }));
-      }
-    }
-
-    res.render('quotation-new', {
-      invitations: invitations.map(inv => ({
-        ...inv,
-        selected: Number(inv.invitation_id) === activeInvId
-      })),
-      lineItems
-    });
-  } catch (err) {
-    console.error('New quotation form error:', err.code || err.message);
-    res.status(500).send('Could not load quotation form.');
-  }
+app.get('/quotations/new', (req, res) => {
+  return res.status(403).send(
+    'Contractor quotation changes are disabled until record ownership is verifiable.'
+  );
 });
 
-app.post('/quotations', async (req, res) => {
-  const invitationId = Number(req.body.invitation_id);
-  const notes = String(req.body.notes || '').trim();
-
-  if (!Number.isSafeInteger(invitationId) || invitationId < 1 || notes.length > 500) {
-    return res.status(400).send('Invalid quotation input.');
-  }
-
-  let connection;
-  try {
-    connection = await db.getConnection();
-    await connection.beginTransaction();
-
-    const [invRows] = await connection.execute(
-      `SELECT inv.invitation_id, r.requirement_id
-       FROM rfq_invitations inv
-       JOIN rfqs r ON inv.rfq_id = r.rfq_id
-       WHERE inv.invitation_id = ? AND r.company_id = ?`,
-      [invitationId, req.contractor.companyId]
-    );
-    if (invRows.length === 0) {
-      await connection.rollback();
-      return res.status(404).send('Invitation not found.');
-    }
-
-    const [reqItems] = await connection.execute(
-      `SELECT item_id FROM requirement_items WHERE requirement_id = ?`,
-      [invRows[0].requirement_id]
-    );
-    const allowedIds = new Set(reqItems.map(row => Number(row.item_id)));
-    const built = buildQuotationLineItems(req.body, allowedIds);
-    if (built.error) {
-      await connection.rollback();
-      return res.status(400).send(built.error);
-    }
-
-    const firstItem = built.items[0];
-    const [qResult] = await connection.execute(
-      `INSERT INTO quotations
-         (invitation_id, offered_quantity, unit_price, total_amount_twd, notes, status, verification_status)
-       VALUES (?, ?, ?, ?, ?, 'DRAFT', 'UNVERIFIED')`,
-      [
-        invitationId,
-        firstItem.offeredQuantity,
-        firstItem.unitPriceTwd,
-        built.totalAmountTwd,
-        notes || null
-      ]
-    );
-    const quotationId = qResult.insertId;
-
-    for (const item of built.items) {
-      await connection.execute(
-        `INSERT INTO quotation_items
-           (quotation_id, requirement_item_id, offered_quantity,
-            unit_price_twd, subtotal_twd, proposed_delivery_date, item_note)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        [
-          quotationId,
-          item.requirementItemId,
-          item.offeredQuantity,
-          item.unitPriceTwd,
-          item.subtotalTwd,
-          item.proposedDeliveryDate,
-          item.itemNote
-        ]
-      );
-    }
-
-    await connection.commit();
-    return res.redirect(303, '/quotations');
-  } catch (err) {
-    if (connection) await connection.rollback();
-    if (err.code === 'ER_DUP_ENTRY') {
-      return res.status(409).send('A quotation already exists for this invitation.');
-    }
-    console.error('Create quotation error:', err.code || err.message);
-    return res.status(500).send('Could not create draft quotation.');
-  } finally {
-    if (connection) connection.release();
-  }
+app.post('/quotations', (req, res) => {
+  return res.status(403).send(
+    'Contractor quotation changes are disabled until record ownership is verifiable.'
+  );
 });
 
 app.get('/quotations/:id/edit', async (req, res) => {
@@ -3082,22 +3011,40 @@ app.get('/quotations/:id/edit', async (req, res) => {
   }
   try {
     const [rows] = await db.execute(
-      `SELECT q.quotation_id, q.total_amount_twd, q.notes, q.status, q.verification_status,
-              r.rfq_id, r.requirement_id, r.title AS rfq_title, pr.provider_name
+      `SELECT q.quotation_id, q.offered_quantity,
+              q.unit_price, q.notes, q.status, q.verification_status,
+              r.rfq_id, r.requirement_id, r.title AS rfq_title, pr.provider_name,
+              p.project_id
        FROM quotations q
        JOIN rfq_invitations inv ON q.invitation_id = inv.invitation_id
        JOIN rfqs r ON inv.rfq_id = r.rfq_id
+       JOIN requirements req ON req.requirement_id = r.requirement_id
+       JOIN projects p ON p.project_id = req.project_id
        JOIN providers pr ON inv.provider_id = pr.provider_id
-       WHERE q.quotation_id = ? AND r.company_id = ?`,
-      [quotationId, req.contractor.companyId]
+       WHERE q.quotation_id = ? AND r.company_id = ?
+         AND p.company_id = ? AND p.status = 'ACTIVE'`,
+      [
+        quotationId,
+        req.contractor.companyId,
+        req.contractor.companyId
+      ]
     );
     if (rows.length === 0) return res.status(404).send('Quotation not found.');
-    if (rows[0].status !== 'DRAFT') {
-      return res.status(403).send('Submitted quotations cannot be edited.');
+    if (!await hasAnyProjectRole(
+      db,
+      req.contractor,
+      rows[0].project_id,
+      [
+        PROJECT_ROLE_CODES.PROCUREMENT_OFFICER,
+        PROJECT_ROLE_CODES.PROJECT_MANAGER
+      ]
+    )) {
+      return res.status(403).send('Project access is not authorized.');
     }
 
     const [items] = await db.execute(
-      `SELECT ri.item_id AS requirement_item_id, ri.line_no, ri.item_description,
+      `SELECT qi.quotation_item_id,
+              ri.item_id AS requirement_item_id, ri.line_no, ri.item_description,
               ri.required_qty, u.unit_code,
               qi.offered_quantity, qi.unit_price_twd, qi.subtotal_twd,
               DATE_FORMAT(qi.proposed_delivery_date, '%Y-%m-%d') AS proposed_delivery_date,
@@ -3110,194 +3057,69 @@ app.get('/quotations/:id/edit', async (req, res) => {
        ORDER BY ri.line_no`,
       [quotationId, rows[0].requirement_id]
     );
+    const hasLineItems = items.some(item =>
+      item.quotation_item_id !== null
+    );
+    const storedLineItems = items.filter(item =>
+      item.quotation_item_id !== null
+    );
 
     res.render('quotation-edit', {
       quotation: {
         ...rows[0],
-        total_amount_twd: Number(rows[0].total_amount_twd).toFixed(2)
+        read_only: true,
+        status_badge_class: ({
+          DRAFT: 'bg-secondary',
+          SUBMITTED: 'bg-primary'
+        })[rows[0].status] || 'bg-secondary',
+        verification_badge_class: ({
+          UNVERIFIED: 'bg-secondary',
+          PENDING_PM: 'bg-warning text-dark',
+          VERIFIED: 'bg-success',
+          REJECTED: 'bg-danger'
+        })[rows[0].verification_status] || 'bg-secondary',
+        total_amount_twd: hasLineItems
+          ? calculateStoredQuotationTotal(storedLineItems) || 'Invalid amount'
+          : calculateLegacyHeaderTotal(
+            rows[0].offered_quantity || 0,
+            rows[0].unit_price || 0
+          ) || 'Invalid historical amount',
+        is_legacy: !hasLineItems
       },
       lineItems: items.map(item => ({
         ...item,
-        subtotal_twd: item.subtotal_twd !== null && item.subtotal_twd !== undefined
-          ? Number(item.subtotal_twd).toFixed(2)
-          : '0.00'
+        has_legacy_precision: typeof item.offered_quantity === 'string' &&
+          /^\d+\.\d{3}$/.test(item.offered_quantity),
+        subtotal_twd: item.quotation_item_id === null
+          ? ''
+          : calculateStoredLineSubtotal(
+            item.offered_quantity,
+            item.unit_price_twd
+          ) || 'Invalid amount'
       }))
     });
   } catch (err) {
-    console.error('Edit quotation error:', err.code || err.message);
-    res.status(500).send('Could not load quotation edit form.');
+    console.error('Quotation view error:', err.code || err.message);
+    res.status(500).send('Could not load quotation.');
   }
 });
 
-app.post('/quotations/:id/update', async (req, res) => {
-  const quotationId = Number(req.params.id);
-  const notes = String(req.body.notes || '').trim();
-
-  if (!Number.isSafeInteger(quotationId) || quotationId < 1 || notes.length > 500) {
-    return res.status(400).send('Invalid quotation update input.');
-  }
-
-  let connection;
-  try {
-    connection = await db.getConnection();
-    await connection.beginTransaction();
-
-    const [rows] = await connection.execute(
-      `SELECT q.quotation_id, q.status, r.requirement_id
-       FROM quotations q
-       JOIN rfq_invitations inv ON q.invitation_id = inv.invitation_id
-       JOIN rfqs r ON inv.rfq_id = r.rfq_id
-       WHERE q.quotation_id = ? AND r.company_id = ?
-       FOR UPDATE`,
-      [quotationId, req.contractor.companyId]
-    );
-    if (rows.length === 0) {
-      await connection.rollback();
-      return res.status(404).send('Quotation not found.');
-    }
-    if (rows[0].status !== 'DRAFT') {
-      await connection.rollback();
-      return res.status(403).send('Submitted quotations cannot be edited.');
-    }
-
-    const [reqItems] = await connection.execute(
-      `SELECT item_id FROM requirement_items WHERE requirement_id = ?`,
-      [rows[0].requirement_id]
-    );
-    const allowedIds = new Set(reqItems.map(row => Number(row.item_id)));
-    const built = buildQuotationLineItems(req.body, allowedIds);
-    if (built.error) {
-      await connection.rollback();
-      return res.status(400).send(built.error);
-    }
-
-    const firstItem = built.items[0];
-    await connection.execute(
-      `UPDATE quotations
-       SET offered_quantity = ?, unit_price = ?, total_amount_twd = ?, notes = ?
-       WHERE quotation_id = ?`,
-      [firstItem.offeredQuantity, firstItem.unitPriceTwd, built.totalAmountTwd, notes || null, quotationId]
-    );
-
-    await connection.execute(`DELETE FROM quotation_items WHERE quotation_id = ?`, [quotationId]);
-    for (const item of built.items) {
-      await connection.execute(
-        `INSERT INTO quotation_items
-           (quotation_id, requirement_item_id, offered_quantity,
-            unit_price_twd, subtotal_twd, proposed_delivery_date, item_note)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        [
-          quotationId,
-          item.requirementItemId,
-          item.offeredQuantity,
-          item.unitPriceTwd,
-          item.subtotalTwd,
-          item.proposedDeliveryDate,
-          item.itemNote
-        ]
-      );
-    }
-
-    await connection.commit();
-    return res.redirect(303, '/quotations');
-  } catch (err) {
-    if (connection) await connection.rollback();
-    console.error('Update quotation error:', err.code || err.message);
-    return res.status(500).send('Could not update draft quotation.');
-  } finally {
-    if (connection) connection.release();
-  }
+app.post('/quotations/:id/update', (req, res) => {
+  return res.status(403).send(
+    'Contractor quotation changes are disabled until record ownership is verifiable.'
+  );
 });
 
-app.post('/quotations/:id/delete', async (req, res) => {
-  const quotationId = Number(req.params.id);
-  if (!Number.isSafeInteger(quotationId) || quotationId < 1) {
-    return res.status(400).send('Invalid quotation ID.');
-  }
-
-  try {
-    const [rows] = await db.execute(
-      `SELECT q.quotation_id, q.status
-       FROM quotations q
-       JOIN rfq_invitations inv ON q.invitation_id = inv.invitation_id
-       JOIN rfqs r ON inv.rfq_id = r.rfq_id
-       WHERE q.quotation_id = ? AND r.company_id = ?`,
-      [quotationId, req.contractor.companyId]
-    );
-    if (rows.length === 0) return res.status(404).send('Quotation not found.');
-    if (rows[0].status !== 'DRAFT') {
-      return res.status(403).send('Submitted quotations cannot be deleted.');
-    }
-
-    await db.execute(`DELETE FROM quotations WHERE quotation_id = ?`, [quotationId]);
-    return res.redirect(303, '/quotations');
-  } catch (err) {
-    console.error('Delete quotation error:', err.code || err.message);
-    return res.status(500).send('Could not delete draft quotation.');
-  }
+app.post('/quotations/:id/delete', (req, res) => {
+  return res.status(403).send(
+    'Contractor quotation changes are disabled until record ownership is verifiable.'
+  );
 });
 
-// Submit draft (or rejected) quotation -> SUBMITTED + PENDING_PM
 app.post('/quotations/:id/submit', async (req, res) => {
-  const quotationId = Number(req.params.id);
-  if (!Number.isSafeInteger(quotationId) || quotationId < 1) {
-    return res.status(400).send('Invalid quotation ID.');
-  }
-
-  let connection;
-  try {
-    connection = await db.getConnection();
-    await connection.beginTransaction();
-
-    const [rows] = await connection.execute(
-      `SELECT q.quotation_id, q.status, q.verification_status, q.total_amount_twd
-       FROM quotations q
-       JOIN rfq_invitations inv ON q.invitation_id = inv.invitation_id
-       JOIN rfqs r ON inv.rfq_id = r.rfq_id
-       WHERE q.quotation_id = ? AND r.company_id = ?
-       FOR UPDATE`,
-      [quotationId, req.contractor.companyId]
-    );
-
-    if (rows.length === 0) {
-      await connection.rollback();
-      return res.status(404).send('Quotation not found.');
-    }
-
-    const quote = rows[0];
-    if (quote.status !== 'DRAFT') {
-      await connection.rollback();
-      return res.status(409).send('Only DRAFT quotations can be submitted.');
-    }
-
-    const [items] = await connection.execute(
-      `SELECT COUNT(*) AS cnt FROM quotation_items WHERE quotation_id = ?`,
-      [quotationId]
-    );
-    if (Number(items[0].cnt) < 1) {
-      await connection.rollback();
-      return res.status(400).send('Quotation must have at least one line item before submitting.');
-    }
-
-    await connection.execute(
-      `UPDATE quotations
-       SET status = 'SUBMITTED',
-           submitted_at = CURRENT_TIMESTAMP,
-           verification_status = 'PENDING_PM',
-           verified_at = NULL
-       WHERE quotation_id = ?`,
-      [quotationId]
-    );
-
-    await connection.commit();
-    return res.redirect(303, '/quotations');
-  } catch (err) {
-    if (connection) await connection.rollback();
-    console.error('Submit quotation error:', err.code || err.message);
-    return res.status(500).send('Could not submit quotation.');
-  } finally {
-    if (connection) connection.release();
-  }
+  return res.status(403).send(
+    'Supplier submission is not available in Contractor Workspace.'
+  );
 });
 
 // PM verify or reject a submitted quotation
@@ -3306,103 +3128,27 @@ app.post('/quotations/:id/verify', async (req, res) => {
   const decision = String(req.body.decision || '').trim().toUpperCase();
   const note = String(req.body.verified_note || '').trim();
 
-  if (!Number.isSafeInteger(quotationId) || quotationId < 1) {
-    return res.status(400).send('Invalid quotation ID.');
-  }
-  if (!['VERIFIED', 'REJECTED'].includes(decision)) {
-    return res.status(400).send('Decision must be VERIFIED or REJECTED.');
-  }
-  if (decision === 'REJECTED' && !note) {
-    return res.status(400).send('Please provide a reason when rejecting a quotation.');
-  }
-  if (note.length > 500) {
-    return res.status(400).send('Verification note is too long.');
-  }
-
-  let connection;
   try {
-    connection = await db.getConnection();
-    await connection.beginTransaction();
-
-    const [rows] = await connection.execute(
-      `SELECT q.quotation_id, q.status, q.verification_status
-       FROM quotations q
-       JOIN rfq_invitations inv ON q.invitation_id = inv.invitation_id
-       JOIN rfqs r ON inv.rfq_id = r.rfq_id
-       WHERE q.quotation_id = ? AND r.company_id = ?
-       FOR UPDATE`,
-      [quotationId, req.contractor.companyId]
-    );
-
-    if (rows.length === 0) {
-      await connection.rollback();
-      return res.status(404).send('Quotation not found.');
-    }
-    if (rows[0].status !== 'SUBMITTED') {
-      await connection.rollback();
-      return res.status(409).send('Only SUBMITTED quotations can be verified by PM.');
-    }
-    if (rows[0].verification_status === 'VERIFIED') {
-      await connection.rollback();
-      return res.status(409).send('Quotation is already VERIFIED.');
-    }
-
-    await connection.execute(
-      `UPDATE quotations
-       SET verification_status = ?,
-           verified_note = ?,
-           verified_at = CURRENT_TIMESTAMP
-       WHERE quotation_id = ?`,
-      [decision, note || null, quotationId]
-    );
-
-    await connection.commit();
+    await verifyQuotation(db, {
+      quotationId,
+      contractor: req.contractor,
+      decision,
+      note
+    });
     return res.redirect(303, '/quotations');
   } catch (err) {
-    if (connection) await connection.rollback();
+    if (err instanceof QuotationLifecycleError) {
+      return res.status(err.status).send(err.message);
+    }
     console.error('Verify quotation error:', err.code || err.message);
     return res.status(500).send('Could not verify quotation.');
-  } finally {
-    if (connection) connection.release();
   }
 });
 
-// Return a REJECTED quotation back to DRAFT so procurement can revise items
-app.post('/quotations/:id/reopen-draft', async (req, res) => {
-  const quotationId = Number(req.params.id);
-  if (!Number.isSafeInteger(quotationId) || quotationId < 1) {
-    return res.status(400).send('Invalid quotation ID.');
-  }
-
-  try {
-    const [rows] = await db.execute(
-      `SELECT q.quotation_id, q.status, q.verification_status
-       FROM quotations q
-       JOIN rfq_invitations inv ON q.invitation_id = inv.invitation_id
-       JOIN rfqs r ON inv.rfq_id = r.rfq_id
-       WHERE q.quotation_id = ? AND r.company_id = ?`,
-      [quotationId, req.contractor.companyId]
-    );
-
-    if (rows.length === 0) return res.status(404).send('Quotation not found.');
-    if (rows[0].status !== 'SUBMITTED' || rows[0].verification_status !== 'REJECTED') {
-      return res.status(409).send('Only REJECTED submitted quotations can be reopened as DRAFT.');
-    }
-
-    await db.execute(
-      `UPDATE quotations
-       SET status = 'DRAFT',
-           verification_status = 'UNVERIFIED',
-           verified_at = NULL
-       WHERE quotation_id = ?`,
-      [quotationId]
-    );
-
-    return res.redirect(303, `/quotations/${quotationId}/edit`);
-  } catch (err) {
-    console.error('Reopen quotation draft error:', err.code || err.message);
-    return res.status(500).send('Could not reopen quotation as draft.');
-  }
+app.post('/quotations/:id/reopen-draft', (req, res) => {
+  return res.status(403).send(
+    'Contractor quotation changes are disabled until record ownership is verifiable.'
+  );
 });
 
 app.use('/resources', require('./routes/resources')(db));

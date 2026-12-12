@@ -15,6 +15,7 @@
   </div>
 
   <h3 class="h6 mt-2 mb-2">Line Items (TWD)</h3>
+  <p class="form-text">Leave both Offered Qty and Unit Price blank to omit an item. Offer at least one item; new quantities and prices may use up to two decimal places.</p>
   <div class="table-responsive mb-3">
     <table class="table table-bordered align-middle" id="quote-items-table">
       <thead class="table-light">
@@ -41,10 +42,10 @@
           <td>{{this.required_qty}}</td>
           <td>{{this.unit_code}}</td>
           <td>
-            <input type="number" step="0.001" min="0.001" name="offered_quantity" class="form-control form-control-sm line-qty" value="{{this.required_qty}}" required>
+            <input type="number" step="0.01" min="0.01" max="{{quantity_max}}" name="offered_quantity" class="form-control form-control-sm line-qty">
           </td>
           <td>
-            <input type="number" step="0.01" min="0" name="unit_price_twd" class="form-control form-control-sm line-price" value="0.00" required>
+            <input type="number" step="0.01" min="0" max="{{unit_price_max}}" name="unit_price_twd" class="form-control form-control-sm line-price">
           </td>
           <td class="line-subtotal text-end fw-semibold">0.00</td>
           <td>
@@ -81,6 +82,20 @@
 
 <script>
 (() => {
+  const parseQuantityMilli = value => {
+    const match = /^(\d+)(?:\.(\d{1,3}))?$/.exec(value.trim());
+    if (!match) return null;
+    return BigInt(match[1]) * 1000n +
+      BigInt((match[2] || '').padEnd(3, '0') || '0');
+  };
+  const parsePriceCents = value => {
+    const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(value.trim());
+    if (!match) return null;
+    return BigInt(match[1]) * 100n +
+      BigInt((match[2] || '').padEnd(2, '0') || '0');
+  };
+  const formatCents = cents =>
+    `${cents / 100n}.${String(cents % 100n).padStart(2, '0')}`;
   const select = document.getElementById('invitation_select');
   if (select) {
     select.addEventListener('change', () => {
@@ -91,19 +106,33 @@
   }
 
   const recalc = () => {
-    let total = 0;
+    let total = 0n;
+    let valid = true;
     document.querySelectorAll('.quote-line-row').forEach(row => {
-      const qty = parseFloat(row.querySelector('.line-qty')?.value || '0');
-      const price = parseFloat(row.querySelector('.line-price')?.value || '0');
-      const sub = Number.isFinite(qty) && Number.isFinite(price) && qty > 0 && price >= 0
-        ? Math.round(qty * price * 100) / 100
-        : 0;
+      const quantityText = row.querySelector('.line-qty').value.trim();
+      const priceText = row.querySelector('.line-price').value.trim();
       const cell = row.querySelector('.line-subtotal');
-      if (cell) cell.textContent = sub.toFixed(2);
-      total = Math.round((total + sub) * 100) / 100;
+      if (!quantityText && !priceText) {
+        cell.textContent = '0.00';
+        return;
+      }
+
+      const quantityMilli = parseQuantityMilli(quantityText);
+      const priceCents = parsePriceCents(priceText);
+      if (quantityMilli === null || quantityMilli === 0n ||
+          priceCents === null) {
+        valid = false;
+        cell.textContent = 'Check values';
+        return;
+      }
+
+      const subtotalCents =
+        (quantityMilli * priceCents + 500n) / 1000n;
+      cell.textContent = formatCents(subtotalCents);
+      total += subtotalCents;
     });
     const totalEl = document.getElementById('quote-total-twd');
-    if (totalEl) totalEl.textContent = total.toFixed(2);
+    if (totalEl) totalEl.textContent = valid ? formatCents(total) : 'Check values';
   };
 
   document.querySelectorAll('.line-qty, .line-price').forEach(el => {

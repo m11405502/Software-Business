@@ -1,20 +1,36 @@
 <div class="d-flex justify-content-between align-items-center mb-3">
   <h2 class="h4 mb-0">RFQ #{{rfq.rfq_id}}: {{rfq.title}}</h2>
   <div class="d-flex gap-2">
-    {{#if rfq.is_draft}}
-      <a href="/rfqs/{{rfq.rfq_id}}/edit" class="btn btn-outline-primary">Edit Draft</a>
-      <form method="POST" action="/rfqs/{{rfq.rfq_id}}/send" onsubmit="return confirm('Send this RFQ? Once sent, it cannot be edited or deleted.');">
-        <button type="submit" class="btn btn-success">Send RFQ</button>
-      </form>
-    {{/if}}
+    <a href="/quotations" class="btn btn-outline-primary">Quotations</a>
     <a href="/rfqs" class="btn btn-secondary">Back to RFQs</a>
   </div>
 </div>
 
+{{#if rfq.is_sent}}
+  <div class="alert alert-info" role="status">This RFQ is currently published for Supplier Workspace access. No email or notification was sent.</div>
+{{/if}}
+{{#if rfq.is_closed}}
+  <div class="alert alert-info" role="status">This RFQ is currently closed. New supplier quotations are no longer eligible.</div>
+{{/if}}
+
 <div class="card p-4 mb-4">
   <p><strong>Requirement:</strong> {{rfq.requirement_title}} ({{rfq.project_name}})</p>
   <p><strong>Response Deadline:</strong> {{rfq.response_deadline}}</p>
-  <p class="mb-0"><strong>Status:</strong> <span class="badge bg-secondary">{{rfq.status}}</span></p>
+  <p class="mb-0"><strong>Status:</strong> <span class="badge {{rfq.status_class}}">{{rfq.status}}</span></p>
+</div>
+
+<div class="d-flex gap-2 mb-4">
+  {{#if rfq.is_draft}}
+    <form method="POST" action="/rfqs/{{rfq.rfq_id}}/send" onsubmit="return confirm('Issue this RFQ? It will be published for Supplier Workspace access. No email or notification will be sent.');">
+      <button type="submit" class="btn btn-success">Issue RFQ</button>
+    </form>
+    <a href="/rfqs/{{rfq.rfq_id}}/edit" class="btn btn-outline-primary">Edit Draft</a>
+  {{/if}}
+  {{#if rfq.is_sent}}
+    <form method="POST" action="/rfqs/{{rfq.rfq_id}}/close" onsubmit="return confirm('Close this RFQ now? Suppliers will no longer be eligible to submit quotations, even if the response deadline has not passed.');">
+      <button type="submit" class="btn btn-warning">Close RFQ</button>
+    </form>
+  {{/if}}
 </div>
 
 <h3 class="h5">Requested Items</h3>
@@ -45,7 +61,6 @@
     <tr>
       <th>Invitation ID</th>
       <th>Supplier</th>
-      <th>Action</th>
     </tr>
   </thead>
   <tbody>
@@ -53,10 +68,9 @@
     <tr>
       <td>#{{this.invitation_id}}</td>
       <td>{{this.provider_name}}</td>
-      <td><a href="/quotations/new?invitation_id={{this.invitation_id}}" class="btn btn-sm btn-outline-primary">Create Draft Quote</a></td>
     </tr>
     {{else}}
-    <tr><td colspan="3" class="text-muted">No suppliers invited.</td></tr>
+    <tr><td colspan="2" class="text-muted">No suppliers invited.</td></tr>
     {{/each}}
   </tbody>
 </table>
