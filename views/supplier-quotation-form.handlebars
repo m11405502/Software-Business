@@ -1,0 +1,137 @@
+<div class="d-flex justify-content-between align-items-center mb-3">
+  <div>
+    <h2 class="h4 mb-0">Quotation — RFQ #{{rfq.rfq_id}} ({{rfq.title}})</h2>
+    <small class="text-muted">
+      Requirement: {{rfq.requirement_title}} · Deadline (Asia/Taipei): {{rfq.response_deadline}} · RFQ Status: {{rfq.status}}
+    </small>
+  </div>
+  <div class="d-flex gap-2">
+    <a href="/supplier/rfqs" class="btn btn-outline-secondary btn-sm">Back to RFQs</a>
+    <a href="/supplier/shelf" class="btn btn-outline-primary btn-sm">Virtual Shelf</a>
+  </div>
+</div>
+
+{{#if quotation}}
+  <div class="alert alert-info">
+    Current Quotation Status: <strong>{{quotation.status}}</strong>
+  </div>
+{{/if}}
+
+{{#unless editable}}
+  <div class="alert alert-warning">
+    This quotation is read-only (either already submitted, past the Asia/Taipei deadline, or the RFQ is no longer SENT).
+  </div>
+{{/unless}}
+
+{{#if shelfItems.length}}
+<div class="card p-3 mb-3 bg-light">
+  <div class="small fw-semibold mb-1">Your Virtual Shelf Reference Prices (TWD):</div>
+  <div class="d-flex flex-wrap gap-2">
+    {{#each shelfItems}}
+      <span class="badge bg-white text-dark border">
+        {{this.item_name}} ({{this.unit_code}}): {{this.reference_unit_price_twd}} TWD
+      </span>
+    {{/each}}
+  </div>
+</div>
+{{/if}}
+
+<form method="POST" action="/supplier/rfqs/{{rfq.rfq_id}}/quotation">
+  <table class="table table-bordered align-middle">
+    <thead class="table-light">
+      <tr>
+        <th>#</th>
+        <th>Item Description</th>
+        <th class="text-end">Required Qty</th>
+        <th>Unit</th>
+        <th>Offered Qty (2 decimals)</th>
+        <th>Unit Price TWD (2 decimals)</th>
+        <th>Proposed Delivery</th>
+        <th>Item Note</th>
+      </tr>
+    </thead>
+    <tbody>
+      {{#each items}}
+      <tr>
+        <td>{{this.line_no}}</td>
+        <td>
+          {{this.item_description}}
+          <input type="hidden" name="requirement_item_id" value="{{this.requirement_item_id}}">
+        </td>
+        <td class="text-end">{{this.required_qty}}</td>
+        <td>{{this.unit_code}}</td>
+        <td>
+          <input
+            type="number"
+            name="offered_quantity"
+            class="form-control form-control-sm"
+            step="0.01"
+            min="0.01"
+            value="{{this.offered_quantity}}"
+            {{#unless ../editable}}disabled{{/unless}}
+            required
+          >
+        </td>
+        <td>
+          <input
+            type="number"
+            name="unit_price_twd"
+            class="form-control form-control-sm"
+            step="0.01"
+            min="0.01"
+            value="{{this.unit_price_twd}}"
+            {{#unless ../editable}}disabled{{/unless}}
+            required
+          >
+        </td>
+        <td>
+          <input
+            type="date"
+            name="proposed_delivery_date"
+            class="form-control form-control-sm"
+            value="{{this.proposed_delivery_date}}"
+            {{#unless ../editable}}disabled{{/unless}}
+          >
+        </td>
+        <td>
+          <input
+            type="text"
+            name="item_note"
+            class="form-control form-control-sm"
+            maxlength="255"
+            value="{{this.item_note}}"
+            {{#unless ../editable}}disabled{{/unless}}
+          >
+        </td>
+      </tr>
+      {{/each}}
+    </tbody>
+  </table>
+
+  <div class="mb-3">
+    <label class="form-label">Overall Quotation Notes</label>
+    <textarea
+      name="notes"
+      rows="2"
+      class="form-control"
+      {{#unless editable}}disabled{{/unless}}
+    >{{quotation.notes}}</textarea>
+  </div>
+
+  {{#if editable}}
+  <div class="d-flex gap-2">
+    <button type="submit" name="action" value="draft" class="btn btn-outline-secondary">
+      Save Draft
+    </button>
+    <button
+      type="submit"
+      name="action"
+      value="submit"
+      class="btn btn-success"
+      onclick="return confirm('Submit this quotation? Once submitted, it cannot be edited.');"
+    >
+      Submit Quotation
+    </button>
+  </div>
+  {{/if}}
+</form>
