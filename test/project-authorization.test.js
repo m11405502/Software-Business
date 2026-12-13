@@ -4,7 +4,8 @@ const {
   PROJECT_ROLE_CODES,
   hasAnyProjectRole,
   hasAnyAssignedProjectRole,
-  hasProjectRole
+  hasProjectRole,
+  findProjectRoleAssignment
 } = require('../project-authorization');
 
 const actor = {
@@ -128,6 +129,33 @@ test('PM access is project-scoped and can be revalidated with a row lock', async
   assert.match(db.calls[0].sql, /FOR UPDATE$/);
   assert.equal(
     db.calls[0].params[db.calls[0].params.length - 1],
+    PROJECT_ROLE_CODES.PROJECT_MANAGER
+  );
+});
+
+test('resolves the active PM assignment ID without widening role scope', async () => {
+  const calls = [];
+  const db = {
+    async execute(sql, params) {
+      calls.push({ sql: sql.replace(/\s+/g, ' ').trim(), params });
+      return [[{ assignment_id: 81 }]];
+    }
+  };
+  const assignment = await findProjectRoleAssignment(
+    db,
+    actor,
+    12,
+    PROJECT_ROLE_CODES.PROJECT_MANAGER,
+    { forUpdate: true }
+  );
+
+  assert.deepEqual(assignment, { assignment_id: 81 });
+  assert.match(calls[0].sql, /cm\.company_id = p\.company_id/);
+  assert.match(calls[0].sql, /cm\.status = 'ACTIVE'/);
+  assert.match(calls[0].sql, /r\.role_code = \?/);
+  assert.match(calls[0].sql, /FOR UPDATE$/);
+  assert.equal(
+    calls[0].params[calls[0].params.length - 1],
     PROJECT_ROLE_CODES.PROJECT_MANAGER
   );
 });

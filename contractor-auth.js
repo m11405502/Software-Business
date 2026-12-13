@@ -81,6 +81,22 @@ async function findContractorContexts(db, userId, context = {}) {
 }
 
 function createContractorAuth(db) {
+  async function getAssignedRoleFlags(contractor) {
+    const [procurementOfficer, projectManager] = await Promise.all([
+      hasAnyAssignedProjectRole(
+        db,
+        contractor,
+        [PROJECT_ROLE_CODES.PROCUREMENT_OFFICER]
+      ),
+      hasAnyAssignedProjectRole(
+        db,
+        contractor,
+        [PROJECT_ROLE_CODES.PROJECT_MANAGER]
+      )
+    ]);
+    return { procurementOfficer, projectManager };
+  }
+
   async function login(req, res) {
     const email = typeof req.body.email === 'string'
       ? req.body.email.trim().toLowerCase()
@@ -125,6 +141,18 @@ function createContractorAuth(db) {
         });
       }
 
+      const context = contexts[0];
+      const roleFlags = await getAssignedRoleFlags({
+        userId: user.user_id,
+        membershipId: context.membership_id,
+        companyId: context.company_id
+      });
+      if (!roleFlags.procurementOfficer && !roleFlags.projectManager) {
+        return res.status(401).render('contractor-login', {
+          loginError: true
+        });
+      }
+
       const now = Date.now();
       for (const [token, session] of sessions) {
         if (session.expiresAt <= now) sessions.delete(token);
@@ -136,7 +164,6 @@ function createContractorAuth(db) {
       }
 
       const token = crypto.randomBytes(32).toString('hex');
-      const context = contexts[0];
       sessions.set(token, {
         userId: user.user_id,
         membershipId: context.membership_id,
@@ -144,7 +171,10 @@ function createContractorAuth(db) {
         expiresAt: now + SESSION_LIFETIME_MS
       });
       setSessionCookie(req, res, token);
-      return res.redirect(303, '/contractor/dashboard');
+      return res.redirect(
+        303,
+        roleFlags.procurementOfficer ? '/contractor/dashboard' : '/quotations'
+      );
     } catch (error) {
       console.error('Contractor login error:', error.code || error.name);
       return res.status(500).render('contractor-login', {
@@ -176,14 +206,25 @@ function createContractorAuth(db) {
         return res.redirect(303, '/contractor/login');
       }
 
-      req.contractor = {
+      const contractor = {
         userId: session.userId,
         membershipId: session.membershipId,
         companyId: session.companyId,
         companyName: contexts[0].company_name
       };
-      res.locals.contractor = req.contractor;
+      const roleFlags = await getAssignedRoleFlags(contractor);
+      if (!roleFlags.procurementOfficer && !roleFlags.projectManager) {
+        sessions.delete(token);
+        clearSessionCookie(req, res);
+        return res.redirect(303, '/contractor/login');
+      }
+
+      req.contractor = contractor;
+      res.locals.contractor = contractor;
       res.locals.contractorAuthenticated = true;
+      res.locals.contractorIsProcurementOfficer =
+        roleFlags.procurementOfficer;
+      res.locals.contractorIsProjectManager = roleFlags.projectManager;
       res.setHeader('Cache-Control', 'no-store');
       return next();
     } catch (error) {

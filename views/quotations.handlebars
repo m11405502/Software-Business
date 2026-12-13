@@ -29,6 +29,9 @@
       <td><span class="badge {{this.verification_badge_class}}">{{this.verification_status}}</span></td>
       <td class="d-flex flex-wrap gap-1">
         <a href="/quotations/{{this.quotation_id}}/edit" class="btn btn-sm btn-outline-primary">View</a>
+        {{#if this.show_comparison_link}}
+        <a href="/rfqs/{{this.rfq_id}}/comparison" class="btn btn-sm btn-outline-secondary">Compare Quotations</a>
+        {{/if}}
         {{#if this.is_pending_pm}}
           {{#if this.can_verify}}
         <form method="POST" action="/quotations/{{this.quotation_id}}/verify" class="d-inline">
