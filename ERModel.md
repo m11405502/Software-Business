@@ -317,8 +317,11 @@ erDiagram
 
 **Visual scope notation:** green solid = **P0 MVP**; green dashed = **P0 target / staged** (not an automatic deferral); amber = **P1 full-product enhancement**; gray = **P2 post-MVP**. Every entity label and attribute comment also carries `P0`, `P1` or `P2` so scope remains readable without color. Table comments annotate rollout scope, **not** PK/FK semantics or attribute nullability.
 
+M5 implements the `ENGAGEMENTS` award record. In the implementation, the conceptual quotation key `quote_id` maps to `quotations.quotation_id`; provider and project identity remain derived through the quotation invitation and RFQ.
+
 ```mermaid
 erDiagram
+    RFQS ||--o| ENGAGEMENTS : awarded_as
     QUOTATIONS ||--o| ENGAGEMENTS : selected_as
     PROJECT_ASSIGNMENTS ||--o{ ENGAGEMENTS : awarded_by
     ENGAGEMENTS ||--o{ MILESTONES : commits
@@ -342,10 +345,12 @@ erDiagram
 
     ENGAGEMENTS {
         bigint engagement_id PK "P0 MVP"
-        bigint quote_id FK "P0 MVP"
+        bigint rfq_id FK "P0 MVP"
+        bigint quotation_id FK,UK "P0 MVP"
         bigint awarded_by_assignment_id FK "P0 MVP"
         datetime awarded_at "P0 MVP"
         string status "P0 MVP"
+        bigint active_rfq_id UK "P0 MVP; generated from active status"
     }
     MILESTONES {
         bigint milestone_id PK "P0 MVP"
@@ -449,7 +454,7 @@ erDiagram
 
 **Required checks:**
 
-1. An **engagement** refers to a submitted quotation. A contractor user assigned the **Project Manager** role to the related project is the only actor who may award it in P0. One RFQ may have **at most one active award**; historical cancelled/replaced engagements may remain for the audit trail.
+1. An **engagement** refers to a submitted quotation and its RFQ. Only an active Project Manager assigned to the corresponding company and project may award it. M5 permits an award only for a `CLOSED` RFQ and only for a `SUBMITTED`, `VERIFIED` quotation with complete item coverage and exact quantities for every required item. One RFQ may have at most one active award; the generated `active_rfq_id` unique key enforces that constraint. M5 does not implement cancellation, replacement, or reaward.
 2. For `ACCESS_TOKENS`, **exactly one** target is present: `purpose='RFQ_RESPONSE'` requires `invitation_id` and forbids `engagement_id`; `purpose='FULFILLMENT_UPDATE'` requires `engagement_id` and forbids `invitation_id`. Persist only `token_hash` plus purpose, issue/expiry/revocation metadata; never persist plaintext bearer tokens.
 3. A **fulfillment token** is issued *after* selection, only for the provider whose quote created that engagement. Expiration and revocation must be validated server-side for every request.
 4. Each `FULFILLMENT_REPORTS` row belongs to one milestone. A supplier report may carry an authorized token ID; an internal site-staff draft may instead carry a membership ID. Whichever actor submitted it must be recorded. Supplier edits cannot change `PM_CONFIRMATIONS` or `MILESTONES.committed_date`.
@@ -466,12 +471,12 @@ erDiagram
 Per-provider aggregate dashboards should show eligible-observation count `n` and filter by contractor, resource category, and source type. The README's `n < 5` warning is a **provisional display rule**, not a statistical guarantee.
 
 
-**Award-rule decision:** The cardinality `QUOTATIONS ||--o| ENGAGEMENTS` has been confirmed and adopted by the team, enforcing a maximum of one engagement per quotation revision. The separate rule of at most one *active* engagement per RFQ is enforced transactionally and is not fully expressible in this diagram. PM acceptance of intermediate progress must not require a final completion date; the existing field `confirmed_actual_date` is nullable until a true completion is confirmed.
+**Award-rule decision:** The cardinality `QUOTATIONS ||--o| ENGAGEMENTS` enforces at most one engagement per quotation. M5 also adds a unique active-RFQ key and serializes award attempts by locking the RFQ before recording an engagement and changing its status to `AWARDED`. The engagement's `ACTIVE` status describes the selected award, not fulfillment progress. PM acceptance of intermediate progress must not require a final completion date; the existing field `confirmed_actual_date` is nullable until a true completion is confirmed.
 
 
 ## 5. ER diagram D — Full-product extensions (P1 and P2)
 
-All tables in this section are **future additions**, not prerequisites for a functioning P0 procurement loop. They link to P0 tables but do not redefine P0 authorizations. The advanced/automated-award portion is especially **provisional** until its decision policy and user stories are reviewed.
+Except for the M5 `ENGAGEMENTS` award table, entities in this section are **future additions**, not prerequisites for the implemented award flow. They link to P0 tables but do not redefine P0 authorizations. Fulfillment, confirmation, tokens, audits, evaluations, and the advanced/automated-award portion remain outside M5; automated awards are not authorized.
 
 **Visual scope notation:** green solid = **P0 MVP**; green dashed = **P0 target / staged** (not an automatic deferral); amber = **P1 full-product enhancement**; gray = **P2 post-MVP**. Every entity label and attribute comment also carries `P0`, `P1` or `P2` so scope remains readable without color. Table comments annotate rollout scope, **not** PK/FK semantics or attribute nullability.
 
@@ -721,7 +726,7 @@ The entity decomposition follows the classroom progression **UNF → 1NF → 2NF
 | Rule | Constraint to enforce beyond simple crow's-foot relationships |
 |---|---|
 | **BR-01 Tenant isolation** | A project's company must equal the company of linked provider records, shortlists, RFQ invitees, assessments, and appropriate memberships. Enforce through compound keys or transaction/service checks; a standalone FK is insufficient. |
-| **BR-02 Award exclusivity** | `QUOTATIONS ||--o| ENGAGEMENTS` is the proposed maximum of one engagement per quote revision. **At most one active engagement per RFQ** is a separate transaction-level policy; historical cancelled/replaced awards may remain. This award policy requires team confirmation. |
+| **BR-02 Award exclusivity** | `QUOTATIONS ||--o| ENGAGEMENTS` permits at most one engagement per quotation. M5 enforces at most one active engagement per RFQ with a generated unique active-RFQ key and a locked `CLOSED → AWARDED` transaction. Cancellation, replacement, and reaward are not implemented. |
 | **BR-03 Quotation integrity** | For each quote line, its `REQUIREMENT_ITEMS.requirement_id` must equal the `RFQS.requirement_id` reached via its invitation; submissions must have at least one valid item. Enforce `UNIQUE(quote_id, item_id)` and `UNIQUE(invitation_id, revision_no)`. |
 | **BR-04 Draft versus issued records** | Draft requirements/RFQs/quotations may have zero children. Issued RFQs require ≥1 requirement item, ≥1 invitation and a valid deadline; submitted quotations require ≥1 line; active engagements need a committed milestone before fulfillment reporting. |
 | **BR-05 Authorized PM** | Only an active and correctly assigned Project Manager for the associated project may record awards, confirm outcomes and perform final evaluations. |

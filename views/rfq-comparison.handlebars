@@ -18,9 +18,36 @@
   {{/if}}
   {{#if comparison.is_historical}}
   <div class="alert alert-secondary" role="status">
-    Historical comparison for an awarded RFQ. This page does not display or change an award decision.
+    Historical comparison for an awarded RFQ. This page does not change the award decision.
   </div>
   {{/if}}
+{{/if}}
+
+{{#if award}}
+<section class="card border-success mb-4" aria-labelledby="recorded-award-heading">
+  <div class="card-body">
+    <h3 id="recorded-award-heading" class="h5 text-success">Recorded supplier award</h3>
+    <dl class="row mb-0">
+      <dt class="col-sm-3">Supplier</dt>
+      <dd class="col-sm-9">{{award.provider_name}}</dd>
+      <dt class="col-sm-3">Quotation</dt>
+      <dd class="col-sm-9">#{{award.quotation_id}}</dd>
+      <dt class="col-sm-3">Engagement</dt>
+      <dd class="col-sm-9">#{{award.engagement_id}}</dd>
+      <dt class="col-sm-3">Awarded at</dt>
+      <dd class="col-sm-9">{{award.awarded_at}}</dd>
+      <dt class="col-sm-3">Awarding PM assignment</dt>
+      <dd class="col-sm-9 mb-0">#{{award.awarded_by_assignment_id}}</dd>
+    </dl>
+  </div>
+</section>
+{{/if}}
+
+{{#if awardRecordMissing}}
+<div class="alert alert-danger" role="alert">
+  This RFQ is marked AWARDED, but its active engagement record could not be loaded.
+  Do not attempt another award; contact an administrator.
+</div>
 {{/if}}
 
 <div class="card p-3 mb-4">
@@ -147,4 +174,45 @@
 <div class="alert alert-warning" role="status">
   This RFQ has no requirement items to compare.
 </div>
+{{/if}}
+
+{{#if canAward}}
+<section class="mt-4" aria-labelledby="supplier-selection-heading">
+  <h3 id="supplier-selection-heading" class="h5">Manual supplier selection</h3>
+  <p class="text-secondary">
+    Select one supplier for the complete RFQ. Every required item must have an
+    exact-quantity offer. Delivery delays are warnings and do not automatically
+    prevent an award. The system does not rank or recommend suppliers.
+  </p>
+  {{#if awardCandidates.length}}
+    {{#each awardCandidates}}
+    <form method="POST" action="/rfqs/{{../comparison.rfq.rfq_id}}/award"
+          class="card card-body mb-2">
+      <input type="hidden" name="quotation_id" value="{{this.quotationId}}">
+      <h4 class="h6 mb-2">{{this.supplierName}} — Quotation #{{this.quotationId}}</h4>
+      <p class="mb-2">Verified total: TWD {{this.actualTotalTwd}}</p>
+      {{#if this.hasDeliveryDelay}}
+      <p class="alert alert-warning py-2 mb-2" role="status">
+        One or more proposed delivery dates are late. Review before selecting;
+        this warning does not disqualify the supplier.
+      </p>
+      {{/if}}
+      <div class="form-check mb-3">
+        <input class="form-check-input" type="checkbox" name="confirm_award"
+               value="yes" id="confirm-award-{{this.quotationId}}" required>
+        <label class="form-check-label" for="confirm-award-{{this.quotationId}}">
+          I confirm this is the single supplier selected for all items in this RFQ.
+        </label>
+      </div>
+      <button type="submit" class="btn btn-success align-self-start">
+        Confirm supplier award
+      </button>
+    </form>
+    {{/each}}
+  {{else}}
+  <div class="alert alert-warning" role="status">
+    No quotation meets the complete-coverage and exact-quantity award requirements.
+  </div>
+  {{/if}}
+</section>
 {{/if}}

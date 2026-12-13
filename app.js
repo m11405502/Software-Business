@@ -3,6 +3,12 @@ const express = require('express');
 const db = require('./db');
 const { createContractorAuth } = require('./contractor-auth');
 const {
+  AwardLifecycleError,
+  awardQuotation,
+  authorizeRfqAward,
+  readRfqAward
+} = require('./award-lifecycle');
+const {
   authorizeRfqComparison,
   readRfqComparison,
   COMPARABLE_RFQ_STATUSES
@@ -289,6 +295,28 @@ app.use('/rfqs', async (req, res, next) => {
       if (access.status !== 200) {
         return res.status(access.status).send(
           'Project access is not authorized.'
+        );
+      }
+      return next();
+    }
+
+    const awardMatch = /^\/([^/]+)\/award\/?$/.exec(path);
+    if (awardMatch && req.method === 'POST') {
+      const rfqId = Number(awardMatch[1]);
+      if (!Number.isSafeInteger(rfqId) || rfqId < 1) {
+        return res.status(400).send('Invalid RFQ ID.');
+      }
+      const access = await authorizeRfqAward(
+        db,
+        req.contractor,
+        rfqId
+      );
+      if (access.status === 404) {
+        return res.status(404).send('RFQ not found.');
+      }
+      if (access.status !== 200) {
+        return res.status(access.status).send(
+          'Only an assigned Project Manager may award this RFQ.'
         );
       }
       return next();
@@ -2721,13 +2749,68 @@ app.get('/rfqs/:id/comparison', async (req, res) => {
         'Only SENT, CLOSED, or AWARDED RFQs can be compared.'
       );
     }
+    const canAward = comparison.rfq.status === 'CLOSED' &&
+      await contractorAuth.hasProjectRole(
+        req.contractor,
+        comparison.rfq.project_id,
+        PROJECT_ROLE_CODES.PROJECT_MANAGER
+      );
+    const award = comparison.rfq.status === 'AWARDED'
+      ? await readRfqAward(db, {
+        rfqId,
+        companyId: req.contractor.companyId
+      })
+      : null;
+    const awardCandidates = comparison.quotations
+      .filter(quotation =>
+        quotation.coverageLabel === 'Complete item coverage' &&
+        quotation.quantityLabel === 'Required quantities met' &&
+        [...quotation.offersByItem.values()].every(
+          offer => offer.quantityStatus === 'EXACT'
+        )
+      )
+      .map(quotation => ({
+        quotationId: quotation.quotationId,
+        supplierName: quotation.supplierName,
+        actualTotalTwd: quotation.actualTotalTwd,
+        hasDeliveryDelay: [...quotation.offersByItem.values()].some(
+          offer => offer.deliveryStatus === 'LATE'
+        )
+      }));
     return res.render('rfq-comparison', {
       comparison,
-      returnToRfq: res.locals.contractorIsProcurementOfficer
+      returnToRfq: res.locals.contractorIsProcurementOfficer,
+      canAward,
+      award,
+      awardRecordMissing: comparison.rfq.status === 'AWARDED' && !award,
+      awardCandidates
     });
   } catch (error) {
     console.error('RFQ comparison error:', error.code || error.name);
     return res.status(500).send('Could not load RFQ comparison.');
+  }
+});
+
+app.post('/rfqs/:id/award', async (req, res) => {
+  const rfqId = positiveRouteId(req.params.id);
+  const quotationId = positiveRouteId(req.body.quotation_id);
+  if (!rfqId || !quotationId) {
+    return res.status(400).send('Invalid RFQ or quotation ID.');
+  }
+  try {
+    await awardQuotation(db, {
+      rfqId,
+      quotationId,
+      contractor: req.contractor,
+      confirmAward: req.body.confirm_award === 'yes'
+    });
+    return res.redirect(303, `/rfqs/${rfqId}/comparison`);
+  } catch (error) {
+    if (error instanceof AwardLifecycleError) {
+      return res.status(error.status).send(error.message);
+    }
+    console.error('Award supplier error:', error.code || error.name);
+    return res.status(500).send('Could not record this supplier award.');
   }
 });
 
