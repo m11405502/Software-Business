@@ -1,0 +1,82 @@
+<div class="d-flex justify-content-between align-items-center mb-3">
+  <div>
+    <h2 class="h4 mb-0">Virtual Shelf</h2>
+    <small class="text-muted">{{supplier.providerName}} ({{supplier.loginEmail}})</small>
+  </div>
+  <div class="d-flex gap-2">
+    <a href="/supplier/rfqs" class="btn btn-outline-secondary btn-sm">Received RFQs</a>
+    <form method="POST" action="/supplier/logout" class="d-inline">
+      <button type="submit" class="btn btn-outline-danger btn-sm">Sign Out</button>
+    </form>
+  </div>
+</div>
+
+<div class="card p-3 mb-4 shadow-sm">
+  <h3 class="h6 mb-3">Add Shelf Item</h3>
+  <form method="POST" action="/supplier/shelf" class="row g-2 align-items-end">
+    <div class="col-md-3">
+      <label class="form-label">Item Name</label>
+      <input type="text" name="item_name" class="form-control form-control-sm" required maxlength="255">
+    </div>
+    <div class="col-md-3">
+      <label class="form-label">Specification</label>
+      <input type="text" name="specification" class="form-control form-control-sm" maxlength="500">
+    </div>
+    <div class="col-md-1">
+      <label class="form-label">Unit</label>
+      <input type="text" name="unit_code" class="form-control form-control-sm" value="UNIT" maxlength="30" required>
+    </div>
+    <div class="col-md-2">
+      <label class="form-label">Ref. Price (TWD)</label>
+      <input type="number" name="reference_unit_price_twd" class="form-control form-control-sm" step="0.01" min="0" required>
+    </div>
+    <div class="col-md-2">
+      <label class="form-label">Available Qty</label>
+      <input type="number" name="available_qty" class="form-control form-control-sm" step="0.01" min="0">
+    </div>
+    <div class="col-md-1">
+      <button type="submit" class="btn btn-primary btn-sm w-100">Add</button>
+    </div>
+  </form>
+</div>
+
+<table class="table table-bordered table-striped align-middle">
+  <thead class="table-light">
+    <tr>
+      <th>ID</th>
+      <th>Item Name</th>
+      <th>Specification</th>
+      <th>Unit</th>
+      <th class="text-end">Ref. Price (TWD)</th>
+      <th class="text-end">Available Qty</th>
+      <th>Status</th>
+      <th>Actions</th>
+    </tr>
+  </thead>
+  <tbody>
+    {{#each items}}
+    <tr>
+      <td>{{this.shelf_item_id}}</td>
+      <td>{{this.item_name}}</td>
+      <td>{{this.specification}}</td>
+      <td>{{this.unit_code}}</td>
+      <td class="text-end">{{this.reference_unit_price_twd}}</td>
+      <td class="text-end">{{this.available_qty}}</td>
+      <td>
+        {{#if this.active}}
+          <span class="badge bg-success">Active</span>
+        {{else}}
+          <span class="badge bg-secondary">Inactive</span>
+        {{/if}}
+      </td>
+      <td>
+        <form method="POST" action="/supplier/shelf/{{this.shelf_item_id}}/delete" onsubmit="return confirm('Delete this shelf item?');">
+          <button type="submit" class="btn btn-sm btn-outline-danger">Delete</button>
+        </form>
+      </td>
+    </tr>
+    {{else}}
+    <tr><td colspan="8" class="text-center text-muted">No items on your virtual shelf yet.</td></tr>
+    {{/each}}
+  </tbody>
+</table>

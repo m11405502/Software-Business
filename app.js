@@ -37,6 +37,39 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
   throw new Error('PORT must be an integer between 1 and 65535.');
 }
 const contractorAuth = createContractorAuth(db);
+
+const crypto = require('crypto');
+const { createSupplierAuth } = require('./supplier-auth');
+
+const verifySupplierPassword = (password, storedHash) => {
+  if (typeof password !== 'string' || typeof storedHash !== 'string') {
+    return false;
+  }
+  const parts = storedHash.split('$');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') {
+    return false;
+  }
+  const salt = Buffer.from(parts[1], 'base64url');
+  const expected = Buffer.from(parts[2], 'base64url');
+  if (!salt.length || !expected.length) return false;
+  const actual = crypto.scryptSync(password, salt, expected.length);
+  if (actual.length !== expected.length) return false;
+  return crypto.timingSafeEqual(actual, expected);
+};
+
+const supplierAuth = createSupplierAuth({
+  db,
+  sessionSecret: process.env.SUPPLIER_SESSION_SECRET || 'dev-supplier-session-secret',
+  verifyPassword: verifySupplierPassword,
+  cookieSecure: process.env.NODE_ENV === 'production'
+});
+
+app.use('/supplier', supplierAuth.attachSupplier);
+supplierAuth.mountAuthRoutes(app);
+
+const { createSupplierRouter } = require('./routes/supplier');
+app.use('/supplier', createSupplierRouter({ db, requireSupplier: supplierAuth.requireSupplier }));
+
 const MAX_REQUIRED_QUANTITY = 99999999999.99;
 const REQUIRED_QUANTITY_PATTERN =
   /^(?:0|[1-9]\d{0,10})(?:\.\d{1,2})?$/;

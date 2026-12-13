@@ -1,0 +1,53 @@
+<div class="d-flex justify-content-between align-items-center mb-3">
+  <div>
+    <h2 class="h4 mb-0">Received RFQs</h2>
+    <small class="text-muted">
+      {{supplier.providerName}} · Asia/Taipei Date: {{todayTaipei}} (Showing SENT RFQs within deadline)
+    </small>
+  </div>
+  <div class="d-flex gap-2">
+    <a href="/supplier/shelf" class="btn btn-outline-primary btn-sm">Virtual Shelf</a>
+    <form method="POST" action="/supplier/logout" class="d-inline">
+      <button type="submit" class="btn btn-outline-danger btn-sm">Sign Out</button>
+    </form>
+  </div>
+</div>
+
+<table class="table table-bordered table-striped align-middle">
+  <thead class="table-light">
+    <tr>
+      <th>RFQ ID</th>
+      <th>RFQ Title</th>
+      <th>Requirement</th>
+      <th>Deadline (Asia/Taipei)</th>
+      <th>RFQ Status</th>
+      <th>My Quotation</th>
+      <th>Action</th>
+    </tr>
+  </thead>
+  <tbody>
+    {{#each rfqs}}
+    <tr>
+      <td>#{{this.rfq_id}}</td>
+      <td>{{this.title}}</td>
+      <td>{{this.requirement_title}}</td>
+      <td>{{this.response_deadline}}</td>
+      <td><span class="badge bg-primary">{{this.status}}</span></td>
+      <td>
+        {{#if this.quotation_status}}
+          <span class="badge bg-info text-dark">{{this.quotation_status}}</span>
+        {{else}}
+          <span class="text-muted small">Not started</span>
+        {{/if}}
+      </td>
+      <td>
+        <a href="/supplier/rfqs/{{this.rfq_id}}/quotation" class="btn btn-sm btn-success">
+          Prepare / View Quotation
+        </a>
+      </td>
+    </tr>
+    {{else}}
+    <tr><td colspan="7" class="text-center text-muted">No open received RFQs available.</td></tr>
+    {{/each}}
+  </tbody>
+</table>
