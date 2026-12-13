@@ -1,0 +1,150 @@
+<div class="d-flex flex-column flex-md-row justify-content-between gap-2 mb-3">
+  <div>
+    <h2 class="h4 mb-1">RFQ #{{comparison.rfq.rfq_id}}: {{comparison.rfq.title}}</h2>
+    <span class="badge bg-info text-dark">{{comparison.modeLabel}}</span>
+  </div>
+  {{#if returnToRfq}}
+    <a href="/rfqs/{{comparison.rfq.rfq_id}}" class="btn btn-outline-secondary align-self-md-start">Back to RFQ</a>
+  {{else}}
+    <a href="/quotations" class="btn btn-outline-secondary align-self-md-start">Back to Quotations</a>
+  {{/if}}
+</div>
+
+{{#if comparison.rfq.status}}
+  {{#if comparison.is_preliminary}}
+  <div class="alert alert-info" role="status">
+    Preliminary comparison for an open RFQ. Only submitted and Project Manager-verified quotations are included.
+  </div>
+  {{/if}}
+  {{#if comparison.is_historical}}
+  <div class="alert alert-secondary" role="status">
+    Historical comparison for an awarded RFQ. This page does not display or change an award decision.
+  </div>
+  {{/if}}
+{{/if}}
+
+<div class="card p-3 mb-4">
+  <dl class="row mb-0">
+    <dt class="col-sm-3">Project</dt>
+    <dd class="col-sm-9">{{comparison.rfq.project_name}}</dd>
+    <dt class="col-sm-3">Requirement</dt>
+    <dd class="col-sm-9">{{comparison.rfq.requirement_title}}</dd>
+    <dt class="col-sm-3">Response deadline</dt>
+    <dd class="col-sm-9">
+      {{#if comparison.responseDeadlineSpecified}}
+        {{comparison.rfq.response_deadline}}
+      {{else}}
+        Not specified
+      {{/if}}
+    </dd>
+    <dt class="col-sm-3">Needed by</dt>
+    <dd class="col-sm-9 mb-0">
+      {{#if comparison.neededBySpecified}}
+        {{comparison.rfq.needed_by}}
+      {{else}}
+        Not specified
+      {{/if}}
+    </dd>
+  </dl>
+</div>
+
+<h3 class="h5">Verified quotation summary</h3>
+<p class="text-secondary">
+  {{comparison.verifiedQuotationCount}} valid, submitted and verified itemized
+  quotation(s) are included. Draft, pending, rejected, and inconsistent
+  quotations are not treated as comparable offers.
+</p>
+
+{{#unless comparison.hasQuotations}}
+<div class="alert alert-warning" role="status">
+  No eligible verified itemized quotations are available for this RFQ.
+</div>
+{{/unless}}
+
+{{#if comparison.comparisonIssues.length}}
+<div class="alert alert-warning" role="status">
+  <h4 class="h6">Data integrity issues</h4>
+  <ul class="mb-0">
+    {{#each comparison.comparisonIssues}}
+    <li>
+      {{#if this.quotationId}}Quotation #{{this.quotationId}} — {{/if}}
+      {{#if this.supplierName}}{{this.supplierName}}: {{/if}}
+      {{#each this.issues}}{{this}}{{#unless @last}} {{/unless}}{{/each}}
+    </li>
+    {{/each}}
+  </ul>
+</div>
+{{/if}}
+
+<div class="alert alert-light border" role="note">
+  Totals are the actual verified quotation totals. An offer scope group matches
+  only when item coverage and quantities are identical; totals across different
+  scopes or quantities are not directly comparable. This page does not rank
+  suppliers or recommend an award. Quantity fulfillment is assessed per item
+  and unit; quantities are never added across units. Delivery dates use
+  calendar-date comparison against the needed-by date.
+</div>
+
+{{#if comparison.matrixItems.length}}
+<h3 class="h5">Side-by-side item comparison</h3>
+<div class="table-responsive mb-4">
+  <table class="table table-bordered align-middle">
+    <thead class="table-light">
+      <tr>
+        <th scope="col">Required item</th>
+        <th scope="col">Required quantity</th>
+        {{#each comparison.quotations}}
+        <th scope="col">
+          <div>{{this.supplierName}}</div>
+          <div class="small text-muted">Quotation #{{this.quotationId}}</div>
+          <div class="small">Actual total: TWD {{this.actualTotalTwd}}</div>
+          <div class="small">{{this.coverageLabel}}</div>
+          <div class="small">{{this.quantityLabel}}</div>
+          <span class="badge bg-secondary">{{this.scopeLabel}}</span>
+        </th>
+        {{/each}}
+      </tr>
+    </thead>
+    <tbody>
+      {{#each comparison.matrixItems}}
+      <tr>
+        <th scope="row">{{this.lineNo}}. {{this.description}}</th>
+        <td class="text-nowrap">{{this.requiredQuantity}} {{this.unitCode}}</td>
+        {{#each this.offers}}
+        <td>
+          {{#if this.offered}}
+          <dl class="mb-0">
+            <dt class="small">Offered quantity</dt>
+            <dd>{{this.offeredQuantity}} {{this.unitCode}}</dd>
+            <dt class="small">Unit price</dt>
+            <dd>TWD {{this.unitPriceTwd}}</dd>
+            <dt class="small">Subtotal</dt>
+            <dd>TWD {{this.subtotalTwd}}</dd>
+            <dt class="small">Quantity fulfillment</dt>
+            <dd>{{this.quantityStatusLabel}}</dd>
+            <dt class="small">Delivery</dt>
+            <dd>
+              {{this.deliveryStatusLabel}}
+              {{#if this.proposedDeliveryDate}}({{this.proposedDeliveryDate}}){{/if}}
+            </dd>
+            {{#if this.itemNote}}
+            <dt class="small">Supplier note</dt>
+            <dd>{{this.itemNote}}</dd>
+            {{/if}}
+          </dl>
+          {{else}}
+          <strong>{{this.quantityStatusLabel}}</strong>
+          <div class="small">{{this.deliveryStatusLabel}}</div>
+          {{/if}}
+        </td>
+        {{/each}}
+      </tr>
+      {{/each}}
+    </tbody>
+  </table>
+</div>
+{{else}}
+<div class="alert alert-warning" role="status">
+  This RFQ has no requirement items to compare.
+</div>
+{{/if}}

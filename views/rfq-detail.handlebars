@@ -20,6 +20,9 @@
 </div>
 
 <div class="d-flex gap-2 mb-4">
+  {{#if rfq.can_compare}}
+    <a href="/rfqs/{{rfq.rfq_id}}/comparison" class="btn btn-outline-primary">Compare Quotations</a>
+  {{/if}}
   {{#if rfq.is_draft}}
     <form method="POST" action="/rfqs/{{rfq.rfq_id}}/send" onsubmit="return confirm('Issue this RFQ? It will be published for Supplier Workspace access. No email or notification will be sent.');">
       <button type="submit" class="btn btn-success">Issue RFQ</button>

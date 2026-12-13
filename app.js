@@ -3,6 +3,11 @@ const express = require('express');
 const db = require('./db');
 const { createContractorAuth } = require('./contractor-auth');
 const {
+  authorizeRfqComparison,
+  readRfqComparison,
+  COMPARABLE_RFQ_STATUSES
+} = require('./quotation-comparison');
+const {
   RfqLifecycleError,
   canSetRequirementStatus,
   canUpdateRequirementHeader,
@@ -265,6 +270,29 @@ app.use('/rfqs', async (req, res, next) => {
     const path = req.path;
     if (path === '/' && req.method === 'GET') return next();
     if (path === '/new' && req.method === 'GET') return next();
+
+    const comparisonMatch = /^\/([^/]+)\/comparison\/?$/.exec(path);
+    if (comparisonMatch) {
+      const rfqId = Number(comparisonMatch[1]);
+      if (!Number.isSafeInteger(rfqId) || rfqId < 1) {
+        return res.status(400).send('Invalid RFQ ID.');
+      }
+      const access = await authorizeRfqComparison(
+        db,
+        contractorAuth,
+        req.contractor,
+        rfqId
+      );
+      if (access.status === 404) {
+        return res.status(404).send('RFQ not found.');
+      }
+      if (access.status !== 200) {
+        return res.status(access.status).send(
+          'Project access is not authorized.'
+        );
+      }
+      return next();
+    }
 
     if (path === '/' && req.method === 'POST') {
       const requirementId = Number(req.body.requirement_id);
@@ -2665,6 +2693,7 @@ app.get('/rfqs/:id', async (req, res) => {
       rfq: {
         ...rfqs[0],
         ...rfqDetailStatusFlags(rfqs[0].status),
+        can_compare: Boolean(COMPARABLE_RFQ_STATUSES[rfqs[0].status]),
         status_class: rfqStatusBadgeClass(rfqs[0].status)
       },
       items: items.map(i => ({ ...i })),
@@ -2673,6 +2702,32 @@ app.get('/rfqs/:id', async (req, res) => {
   } catch (err) {
     console.error('RFQ detail error:', err.code || err.message);
     res.status(500).send('Could not load RFQ detail.');
+  }
+});
+
+app.get('/rfqs/:id/comparison', async (req, res) => {
+  const rfqId = positiveRouteId(req.params.id);
+  if (!rfqId) {
+    return res.status(400).send('Invalid RFQ ID.');
+  }
+  try {
+    const comparison = await readRfqComparison(db, {
+      rfqId,
+      companyId: req.contractor.companyId
+    });
+    if (!comparison) return res.status(404).send('RFQ not found.');
+    if (!comparison.supportedStatus) {
+      return res.status(409).send(
+        'Only SENT, CLOSED, or AWARDED RFQs can be compared.'
+      );
+    }
+    return res.render('rfq-comparison', {
+      comparison,
+      returnToRfq: res.locals.contractorIsProcurementOfficer
+    });
+  } catch (error) {
+    console.error('RFQ comparison error:', error.code || error.name);
+    return res.status(500).send('Could not load RFQ comparison.');
   }
 });
 
@@ -2884,6 +2939,7 @@ app.get('/quotations', async (req, res) => {
               q.verification_status,
               r.rfq_id,
               r.title AS rfq_title,
+              r.status AS rfq_status,
               pr.provider_name,
               COUNT(DISTINCT qi.quotation_item_id) AS item_count,
               COUNT(DISTINCT valid_item.item_id) AS valid_item_count,
@@ -2934,7 +2990,8 @@ app.get('/quotations', async (req, res) => {
          )
        GROUP BY q.quotation_id, q.offered_quantity,
                 q.unit_price, q.status, q.verification_status,
-                r.rfq_id, r.title, pr.provider_name, req.requirement_id,
+                r.rfq_id, r.title, r.status, pr.provider_name,
+                req.requirement_id,
                 p.project_id
        ORDER BY q.quotation_id DESC`,
       [
@@ -2949,42 +3006,51 @@ app.get('/quotations', async (req, res) => {
       ]
     );
 
+    const comparedRfqIds = new Set();
     res.render('quotations', {
-      quotations: quotations.map(row => ({
-        ...row,
-        is_draft: row.status === 'DRAFT',
-        is_pending_pm: row.status === 'SUBMITTED' &&
-          row.verification_status === 'PENDING_PM',
-        can_verify: Number(row.can_verify) === 1 &&
-          row.status === 'SUBMITTED' &&
-          row.verification_status === 'PENDING_PM',
-        coverage_label: ({
-          NO_LINE_ITEMS: 'No line items (legacy/incomplete)',
-          INVALID: 'Invalid item references',
-          COMPLETE: 'Complete coverage (not an award decision)',
-          PARTIAL: 'Partial offer'
-        })[classifyCoverage(
-          Number(row.item_count),
-          Number(row.valid_item_count),
-          Number(row.required_item_count)
-        )],
-        display_total_twd: Number(row.item_count) > 0
-          ? formatStoredMoney(row.calculated_item_total) || 'Invalid amount'
-          : calculateLegacyHeaderTotal(
-            row.offered_quantity || 0,
-            row.unit_price || 0
-          ) || 'Invalid historical amount',
-        status_badge_class: ({
-          DRAFT: 'bg-secondary',
-          SUBMITTED: 'bg-primary'
-        })[row.status] || 'bg-secondary',
-        verification_badge_class: ({
-          UNVERIFIED: 'bg-secondary',
-          PENDING_PM: 'bg-warning text-dark',
-          VERIFIED: 'bg-success',
-          REJECTED: 'bg-danger'
-        })[row.verification_status] || 'bg-secondary'
-      }))
+      quotations: quotations.map(row => {
+        const rfqId = String(row.rfq_id);
+        const showComparisonLink =
+          Boolean(COMPARABLE_RFQ_STATUSES[row.rfq_status]) &&
+          !comparedRfqIds.has(rfqId);
+        if (showComparisonLink) comparedRfqIds.add(rfqId);
+        return {
+          ...row,
+          show_comparison_link: showComparisonLink,
+          is_draft: row.status === 'DRAFT',
+          is_pending_pm: row.status === 'SUBMITTED' &&
+            row.verification_status === 'PENDING_PM',
+          can_verify: Number(row.can_verify) === 1 &&
+            row.status === 'SUBMITTED' &&
+            row.verification_status === 'PENDING_PM',
+          coverage_label: ({
+            NO_LINE_ITEMS: 'No line items (legacy/incomplete)',
+            INVALID: 'Invalid item references',
+            COMPLETE: 'Complete coverage (not an award decision)',
+            PARTIAL: 'Partial offer'
+          })[classifyCoverage(
+            Number(row.item_count),
+            Number(row.valid_item_count),
+            Number(row.required_item_count)
+          )],
+          display_total_twd: Number(row.item_count) > 0
+            ? formatStoredMoney(row.calculated_item_total) || 'Invalid amount'
+            : calculateLegacyHeaderTotal(
+              row.offered_quantity || 0,
+              row.unit_price || 0
+            ) || 'Invalid historical amount',
+          status_badge_class: ({
+            DRAFT: 'bg-secondary',
+            SUBMITTED: 'bg-primary'
+          })[row.status] || 'bg-secondary',
+          verification_badge_class: ({
+            UNVERIFIED: 'bg-secondary',
+            PENDING_PM: 'bg-warning text-dark',
+            VERIFIED: 'bg-success',
+            REJECTED: 'bg-danger'
+          })[row.verification_status] || 'bg-secondary'
+        };
+      })
     });
   } catch (err) {
     console.error('Quotations list error:', err.code || err.message);
