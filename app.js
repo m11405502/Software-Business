@@ -9,6 +9,13 @@ const {
   readRfqAward
 } = require('./award-lifecycle');
 const {
+  EvaluationLifecycleError,
+  createProcurementInteractionEvaluation,
+  getEvaluationContext,
+  listSupplierEvaluationHistory,
+  readEngagementEvaluation
+} = require('./evaluation-lifecycle');
+const {
   authorizeRfqComparison,
   readRfqComparison,
   COMPARABLE_RFQ_STATUSES
@@ -817,11 +824,17 @@ app.get('/suppliers/:id', async (req, res) => {
       [providerId]
     );
 
+    const evaluationHistory = await listSupplierEvaluationHistory(db, {
+      providerId,
+      companyId: req.contractor.companyId
+    });
+
     res.render('supplier-detail', {
       provider: { ...providers[0] },
       categories: categories.map(row => ({ ...row })),
       suppliedResources: Array.from(suppliedResourceMap.values()),
-      contacts: contacts.map(row => ({ ...row }))
+      contacts: contacts.map(row => ({ ...row })),
+      evaluationHistory
     });
 
   } catch (error) {
@@ -2749,18 +2762,28 @@ app.get('/rfqs/:id/comparison', async (req, res) => {
         'Only SENT, CLOSED, or AWARDED RFQs can be compared.'
       );
     }
+    const assignedProjectManager = await contractorAuth.hasProjectRole(
+      req.contractor,
+      comparison.rfq.project_id,
+      PROJECT_ROLE_CODES.PROJECT_MANAGER
+    );
     const canAward = comparison.rfq.status === 'CLOSED' &&
-      await contractorAuth.hasProjectRole(
-        req.contractor,
-        comparison.rfq.project_id,
-        PROJECT_ROLE_CODES.PROJECT_MANAGER
-      );
+      assignedProjectManager;
     const award = comparison.rfq.status === 'AWARDED'
       ? await readRfqAward(db, {
         rfqId,
         companyId: req.contractor.companyId
       })
       : null;
+    const evaluation = award
+      ? await readEngagementEvaluation(db, {
+        engagementId: award.engagement_id,
+        companyId: req.contractor.companyId
+      })
+      : null;
+    const canEvaluate = Boolean(
+      award && !evaluation && assignedProjectManager
+    );
     const awardCandidates = comparison.quotations
       .filter(quotation =>
         quotation.coverageLabel === 'Complete item coverage' &&
@@ -2781,7 +2804,9 @@ app.get('/rfqs/:id/comparison', async (req, res) => {
       comparison,
       returnToRfq: res.locals.contractorIsProcurementOfficer,
       canAward,
+      canEvaluate,
       award,
+      evaluation,
       awardRecordMissing: comparison.rfq.status === 'AWARDED' && !award,
       awardCandidates
     });
@@ -2790,6 +2815,82 @@ app.get('/rfqs/:id/comparison', async (req, res) => {
     return res.status(500).send('Could not load RFQ comparison.');
   }
 });
+
+app.get(
+  '/engagements/:engagementId/evaluation/new',
+  contractorAuth.requireContractor,
+  async (req, res) => {
+    const engagementId = positiveRouteId(req.params.engagementId);
+    if (!engagementId) {
+      return res.status(400).send('Invalid engagement ID.');
+    }
+
+    try {
+      const engagement = await getEvaluationContext(db, {
+        engagementId,
+        contractor: req.contractor
+      });
+      const existing = await readEngagementEvaluation(db, {
+        engagementId,
+        companyId: req.contractor.companyId
+      });
+      if (existing) {
+        return res.redirect(303, `/rfqs/${engagement.rfq_id}/comparison`);
+      }
+      return res.render('evaluation-new', { engagement });
+    } catch (error) {
+      if (error instanceof EvaluationLifecycleError) {
+        return res.status(error.status).send(error.message);
+      }
+      console.error('Evaluation form error:', error.code || error.name);
+      return res.status(500).send('Could not load the evaluation form.');
+    }
+  }
+);
+
+app.post(
+  '/engagements/:engagementId/evaluation',
+  contractorAuth.requireContractor,
+  async (req, res) => {
+    const engagementId = positiveRouteId(req.params.engagementId);
+    if (!engagementId) {
+      return res.status(400).send('Invalid engagement ID.');
+    }
+
+    try {
+      const body = req.body || {};
+      const evaluation = await createProcurementInteractionEvaluation(db, {
+        engagementId,
+        contractor: req.contractor,
+        evaluationType: body.evaluation_type,
+        scores: [
+          {
+            criterionCode: 'RESPONSIVENESS',
+            score: body.RESPONSIVENESS
+          },
+          {
+            criterionCode: 'QUOTATION_QUALITY',
+            score: body.QUOTATION_QUALITY
+          },
+          {
+            criterionCode: 'COMMUNICATION',
+            score: body.COMMUNICATION
+          }
+        ],
+        comments: body.comments
+      });
+      return res.redirect(
+        303, `/rfqs/${evaluation.rfqId}/comparison`
+      );
+    } catch (error) {
+      if (error instanceof EvaluationLifecycleError) {
+        return res.status(error.status).send(error.message);
+      }
+      console.error('Evaluation submission error:', error.code || error.name);
+      return res.status(500).send('Could not save the evaluation.');
+    }
+  }
+);
 
 app.post('/rfqs/:id/award', async (req, res) => {
   const rfqId = positiveRouteId(req.params.id);

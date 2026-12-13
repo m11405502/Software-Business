@@ -39,6 +39,41 @@
       <dt class="col-sm-3">Awarding PM assignment</dt>
       <dd class="col-sm-9 mb-0">#{{award.awarded_by_assignment_id}}</dd>
     </dl>
+    <hr>
+    <h4 class="h6">Procurement interaction evaluation</h4>
+    {{#if evaluation}}
+      <p class="mb-2">
+        Overall rating: <strong>{{evaluation.overall_rating}} / 5</strong>
+        (mean of the three criteria)
+      </p>
+      <dl class="row mb-0">
+        <dt class="col-sm-3">Responsiveness</dt>
+        <dd class="col-sm-9">{{evaluation.responsiveness_score}} / 5</dd>
+        <dt class="col-sm-3">Quotation Quality</dt>
+        <dd class="col-sm-9">{{evaluation.quotation_quality_score}} / 5</dd>
+        <dt class="col-sm-3">Communication</dt>
+        <dd class="col-sm-9">{{evaluation.communication_score}} / 5</dd>
+        <dt class="col-sm-3">Evaluated at</dt>
+        <dd class="col-sm-9">{{evaluation.evaluated_at}}</dd>
+        {{#if evaluation.comments}}
+          <dt class="col-sm-3">Comments</dt>
+          <dd class="col-sm-9 mb-0">{{evaluation.comments}}</dd>
+        {{/if}}
+      </dl>
+    {{else}}
+      {{#if canEvaluate}}
+        <a class="btn btn-outline-success"
+           href="/engagements/{{award.engagement_id}}/evaluation/new">
+          Rate procurement interaction
+        </a>
+      {{else}}
+        <p class="text-muted mb-0">No procurement interaction evaluation has been recorded.</p>
+      {{/if}}
+    {{/if}}
+    <p class="small text-muted mt-3 mb-0">
+      This internal review covers procurement interaction only, not fulfillment,
+      delivery, or material quality.
+    </p>
   </div>
 </section>
 {{/if}}

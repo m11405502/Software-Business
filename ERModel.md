@@ -313,11 +313,11 @@ erDiagram
 
 ## 4. ER diagram C — Awards, fulfillment, verified outcomes, and evaluations
 
-**Scope:** 🟩 MVP/P0. Reporting and verification are **two different event types**. Historical retro-ratings and post-project evaluation scores are stored separately to preserve provenance.
+**Scope:** M5 implements the award record. M6 implements confidential procurement-interaction evaluations. Fulfillment reports, PM-confirmed outcomes, future post-completion evaluations, and retro-assessments remain distinct planned records; this implementation does not infer fulfillment or material quality from an award.
 
 **Visual scope notation:** green solid = **P0 MVP**; green dashed = **P0 target / staged** (not an automatic deferral); amber = **P1 full-product enhancement**; gray = **P2 post-MVP**. Every entity label and attribute comment also carries `P0`, `P1` or `P2` so scope remains readable without color. Table comments annotate rollout scope, **not** PK/FK semantics or attribute nullability.
 
-M5 implements the `ENGAGEMENTS` award record. In the implementation, the conceptual quotation key `quote_id` maps to `quotations.quotation_id`; provider and project identity remain derived through the quotation invitation and RFQ.
+M5 implements the `ENGAGEMENTS` award record. M6 adds `EVALUATIONS`, `EVALUATION_CRITERIA`, and `EVALUATION_SCORES` for `PROCUREMENT_INTERACTION`. In the implementation, the conceptual quotation key `quote_id` maps to `quotations.quotation_id`; provider and project identity remain derived through the quotation invitation and RFQ. `POST_COMPLETION` is a reserved future evaluation type and is not implemented.
 
 ```mermaid
 erDiagram
@@ -329,7 +329,7 @@ erDiagram
     ACCESS_TOKENS o|--o{ FULFILLMENT_REPORTS : authorizes
     FULFILLMENT_REPORTS ||--o| PM_CONFIRMATIONS : receives
     PROJECT_ASSIGNMENTS ||--o{ PM_CONFIRMATIONS : confirms
-    ENGAGEMENTS ||--o| EVALUATIONS : completes_with
+    ENGAGEMENTS ||--o{ EVALUATIONS : evaluated_by_type
     PROJECT_ASSIGNMENTS ||--o{ EVALUATIONS : evaluates
     EVALUATIONS ||--o{ EVALUATION_SCORES : contains
     EVALUATION_CRITERIA ||--o{ EVALUATION_SCORES : scores
@@ -387,20 +387,23 @@ erDiagram
     }
     EVALUATIONS {
         bigint evaluation_id PK "P0 MVP"
-        bigint engagement_id FK,UK "P0 MVP"
+        bigint engagement_id FK "P0 MVP"
+        string evaluation_type "M6: PROCUREMENT_INTERACTION; future: POST_COMPLETION"
         bigint evaluator_assignment_id FK "P0 MVP"
-        datetime evaluated_at "P0 MVP"
-        string remarks "P0 MVP"
+        datetime evaluated_at "M6 procurement interaction"
+        string comments "M6 optional; max 2000 characters"
     }
     EVALUATION_CRITERIA {
         bigint criterion_id PK "P0 MVP"
-        string criterion_code UK "P0 MVP"
+        string evaluation_type "M6 criterion set"
+        string criterion_code UK "M6 unique within type"
         string criterion_name "P0 MVP"
     }
     EVALUATION_SCORES {
-        bigint evaluation_id PK,FK "P0 MVP"
-        bigint criterion_id PK,FK "P0 MVP"
-        int score "P0 MVP"
+        bigint evaluation_id PK,FK "M6"
+        string evaluation_type FK "M6 type consistency"
+        bigint criterion_id PK,FK "M6"
+        int score "M6 integer 1..5"
     }
     RETRO_ASSESSMENTS {
         bigint assessment_id PK "P0 MVP"
@@ -459,7 +462,7 @@ erDiagram
 3. A **fulfillment token** is issued *after* selection, only for the provider whose quote created that engagement. Expiration and revocation must be validated server-side for every request.
 4. Each `FULFILLMENT_REPORTS` row belongs to one milestone. A supplier report may carry an authorized token ID; an internal site-staff draft may instead carry a membership ID. Whichever actor submitted it must be recorded. Supplier edits cannot change `PM_CONFIRMATIONS` or `MILESTONES.committed_date`.
 5. Each report has at most one contractor review (`PM_CONFIRMATIONS`). `decision` is `ACCEPTED` or `REJECTED`; an accepted **partial progress** report can have `confirmed_actual_date = NULL`. An accepted **completed milestone** must have a verified actual date. Corrections require new review evidence or an explicitly auditable revision mechanism; retain historical reports.
-6. In P0, only **one final evaluation per engagement** is allowed (`UNIQUE engagement_id`). Its criteria are separate `EVALUATION_SCORES` rows, allowing multiple factors without fixed `quality_score` / `timeliness_score` columns.
+6. M6 permits one `PROCUREMENT_INTERACTION` evaluation per engagement (`UNIQUE(engagement_id, evaluation_type)`). Its mandatory criteria are `RESPONSIVENESS`, `QUOTATION_QUALITY`, and `COMMUNICATION`; each score is an integer from 1 to 5. The overall rating is calculated as the arithmetic mean and is not stored. Comments are optional and limited to 2,000 characters. A future `POST_COMPLETION` evaluation uses a distinct type and is not evidence supplied by M6. Only an active assigned Project Manager may create this evaluation for an active engagement on an `AWARDED` RFQ; Procurement Officers have read-only company-scoped history. All evaluation data is contractor-only.
 7. Retrospective assessments are **historical/subjective**, distinct from measured performance. `AUDIT_EVENTS` is append-only. Its `(subject_type, subject_id)` pair is polymorphic and requires application validation. `actor_kind` distinguishes `MEMBER`, `SUPPLIER_LINK`, and `SYSTEM`; membership/token references are optional according to actor kind, never raw bearer tokens.
 
 **Derived metrics (not repeated stored attributes):**
@@ -729,19 +732,20 @@ The entity decomposition follows the classroom progression **UNF → 1NF → 2NF
 | **BR-02 Award exclusivity** | `QUOTATIONS ||--o| ENGAGEMENTS` permits at most one engagement per quotation. M5 enforces at most one active engagement per RFQ with a generated unique active-RFQ key and a locked `CLOSED → AWARDED` transaction. Cancellation, replacement, and reaward are not implemented. |
 | **BR-03 Quotation integrity** | For each quote line, its `REQUIREMENT_ITEMS.requirement_id` must equal the `RFQS.requirement_id` reached via its invitation; submissions must have at least one valid item. Enforce `UNIQUE(quote_id, item_id)` and `UNIQUE(invitation_id, revision_no)`. |
 | **BR-04 Draft versus issued records** | Draft requirements/RFQs/quotations may have zero children. Issued RFQs require ≥1 requirement item, ≥1 invitation and a valid deadline; submitted quotations require ≥1 line; active engagements need a committed milestone before fulfillment reporting. |
-| **BR-05 Authorized PM** | Only an active and correctly assigned Project Manager for the associated project may record awards, confirm outcomes and perform final evaluations. |
+| **BR-05 Authorized PM** | Only an active and correctly assigned Project Manager for the associated project may record awards or create a M6 procurement-interaction evaluation. M6 evaluation additionally requires an `ACTIVE` engagement on an `AWARDED` RFQ; Procurement Officers have read-only company-scoped history. |
 | **BR-06 Supplier link purpose** | Exactly one token target is present: invitation for `RFQ_RESPONSE` or engagement for `FULFILLMENT_UPDATE`. Hash, expire and revoke tokens; supplier access is limited to its invited/awarded resource, never competitor quotes, ratings or other tenants. |
 | **BR-07 Fulfillment provenance** | Each report has exactly one authenticated submitter source: valid fulfillment `token_id` **XOR** authorized internal `submitted_by_membership_id`. A PM can accept a partial progress report without a final actual date. Only an accepted **completion** with a confirmed date enters schedule deviation. |
-| **BR-08 Subjective history** | Retro-assessments are clearly labeled historical/subjective and kept separate from PM-confirmed completion records and post-completion evaluations. Do not present subjective scores as measured evidence. |
+| **BR-08 Evaluation provenance** | M6 procurement-interaction evaluations describe the procurement process only. Keep them distinct from future post-completion performance evaluations, verified fulfillment outcomes, and historical/subjective retro-assessments. Do not present an award as evidence of delivery or material quality. |
 | **BR-09 Category and unit integrity** | Supplier categories must match RFQ requirements; optional material/service/equipment subtype tables must match the parent item's resource category; validate quantity/unit compatibility and missing inclusions/exclusions before comparison. |
 | **BR-10 Full-product integrity** | P1 labels/notifications/availability and P2 subscriptions, predictions and automation runs must obey the same company boundary and reference consistency. Predictive scores and automation proposals are **not** automatic award authority. |
 
-**Recommended uniqueness and state checks:** `COMPANY_MEMBERSHIPS(company_id,user_id)`; `PROJECT_ASSIGNMENTS(project_id,membership_id,role_id)`; `REQUIREMENT_ITEMS(requirement_id,line_no)`; `RFQ_INVITATIONS(rfq_id,provider_id)`; `SHORTLIST_ENTRIES(requirement_id,provider_id)`; `MILESTONES(engagement_id,milestone_no)`; `PM_CONFIRMATIONS(report_id)`; `EVALUATIONS(engagement_id)`; and the quotation keys noted above. The expected values and nullability of status, completion dates, and person/token actor references require check constraints in SQL.
+**Recommended uniqueness and state checks:** `COMPANY_MEMBERSHIPS(company_id,user_id)`; `PROJECT_ASSIGNMENTS(project_id,membership_id,role_id)`; `REQUIREMENT_ITEMS(requirement_id,line_no)`; `RFQ_INVITATIONS(rfq_id,provider_id)`; `SHORTLIST_ENTRIES(requirement_id,provider_id)`; `MILESTONES(engagement_id,milestone_no)`; `PM_CONFIRMATIONS(report_id)`; `EVALUATIONS(engagement_id,evaluation_type)`; and the quotation keys noted above. The expected values and nullability of status, completion dates, and person/token actor references require check constraints in SQL.
 
 **Computed (not redundantly stored) metrics:**
 
 - **Invitation-to-first-valid-submission duration:** first eligible `QUOTATIONS.submitted_at` minus `RFQ_INVITATIONS.invited_at`.
 - **Confirmed schedule deviation (days):** accepted completed `PM_CONFIRMATIONS.confirmed_actual_date` minus `MILESTONES.committed_date`.
+- **M6 overall rating:** arithmetic mean of the three mandatory procurement-interaction scores; calculated on read and not stored.
 - **Reusable provider history:** authorized joins across `PROVIDERS` → invitations → quotations → engagement/milestone → verified evidence/evaluation; display the eligible observation count `n` and keep legacy subjective assessments distinct.
 
 ## 8. Use-case coverage and delivery boundaries

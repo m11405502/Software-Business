@@ -1,0 +1,77 @@
+<h1>Rate Procurement Interaction</h1>
+
+<a href="/rfqs/{{engagement.rfq_id}}/comparison"
+   class="btn btn-outline-secondary mb-3">
+  Back to recorded award
+</a>
+
+<div class="card mb-4">
+  <div class="card-body">
+    <h2 class="h5">{{engagement.provider_name}}</h2>
+    <p class="mb-1">{{engagement.requirement_title}}</p>
+    <p class="text-muted mb-0">
+      {{engagement.rfq_title}} · Engagement #{{engagement.engagement_id}}
+    </p>
+  </div>
+</div>
+
+<div class="alert alert-info" role="note">
+  Rate the procurement interaction only. Do not use this form to assess
+  fulfillment, delivery performance, or material quality.
+</div>
+
+<p class="text-muted">Rating scale: 1 = Very Poor, 5 = Excellent.</p>
+
+<form method="POST"
+      action="/engagements/{{engagement.engagement_id}}/evaluation">
+  <input type="hidden" name="evaluation_type"
+         value="PROCUREMENT_INTERACTION">
+
+  <div class="mb-3">
+    <label class="form-label" for="responsiveness">Responsiveness</label>
+    <select class="form-select" id="responsiveness" name="RESPONSIVENESS"
+            required>
+      <option value="">Choose a score from 1 to 5</option>
+      <option value="1">1 – Very Poor</option>
+      <option value="2">2 – Poor</option>
+      <option value="3">3 – Fair</option>
+      <option value="4">4 – Good</option>
+      <option value="5">5 – Excellent</option>
+    </select>
+  </div>
+
+  <div class="mb-3">
+    <label class="form-label" for="quotation-quality">Quotation Quality</label>
+    <select class="form-select" id="quotation-quality"
+            name="QUOTATION_QUALITY" required>
+      <option value="">Choose a score from 1 to 5</option>
+      <option value="1">1 – Very Poor</option>
+      <option value="2">2 – Poor</option>
+      <option value="3">3 – Fair</option>
+      <option value="4">4 – Good</option>
+      <option value="5">5 – Excellent</option>
+    </select>
+  </div>
+
+  <div class="mb-3">
+    <label class="form-label" for="communication">Communication</label>
+    <select class="form-select" id="communication" name="COMMUNICATION"
+            required>
+      <option value="">Choose a score from 1 to 5</option>
+      <option value="1">1 – Very Poor</option>
+      <option value="2">2 – Poor</option>
+      <option value="3">3 – Fair</option>
+      <option value="4">4 – Good</option>
+      <option value="5">5 – Excellent</option>
+    </select>
+  </div>
+
+  <div class="mb-3">
+    <label class="form-label" for="comments">Comments (optional)</label>
+    <textarea class="form-control" id="comments" name="comments"
+              maxlength="2000" rows="4"></textarea>
+    <div class="form-text">Maximum 2,000 characters.</div>
+  </div>
+
+  <button type="submit" class="btn btn-success">Save evaluation</button>
+</form>
