@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -194,7 +193,11 @@
         </span>
       </div>
 
-      {{#unless landingPage}}
+      {{#if landingPage}}
+      <div class="d-flex align-items-center gap-2 ms-auto">
+        <a class="btn btn-outline-light btn-sm" href="/supplier/login">Supplier Login</a>
+      </div>
+      {{else}}
       <button
         class="navbar-toggler"
         type="button"
@@ -207,7 +210,20 @@
       </button>
 
       <div class="collapse navbar-collapse" id="mainNavbar">
-        <ul class="navbar-nav ms-auto">
+        <ul class="navbar-nav ms-auto align-items-lg-center gap-lg-1">
+          {{#if supplier}}
+          <li class="nav-item">
+            <a class="nav-link" href="/supplier/rfqs">Received RFQs</a>
+          </li>
+          <li class="nav-item">
+            <a class="nav-link" href="/supplier/shelf">Virtual Shelf</a>
+          </li>
+          <li class="nav-item">
+            <form method="POST" action="/supplier/logout" class="m-0">
+              <button class="nav-link border-0 bg-transparent" type="submit">Sign Out</button>
+            </form>
+          </li>
+          {{else}}
           {{#if contractorAuthenticated}}
           {{#if contractorIsProcurementOfficer}}
           <li class="nav-item">
@@ -256,10 +272,14 @@
           <li class="nav-item">
             <a class="nav-link" href="/quotations">Draft Quotations</a>
           </li>
+          <li class="nav-item">
+            <a class="nav-link" href="/supplier/login">Supplier Login</a>
+          </li>
+          {{/if}}
           {{/if}}
         </ul>
       </div>
-      {{/unless}}
+      {{/if}}
     </div>
   </nav>
 

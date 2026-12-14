@@ -56,24 +56,13 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 }
 const contractorAuth = createContractorAuth(db);
 
-const crypto = require('crypto');
+const { verifyPassword: verifySupplierPassword } = require('./password-hash');
 const { createSupplierAuth } = require('./supplier-auth');
 
-const verifySupplierPassword = (password, storedHash) => {
-  if (typeof password !== 'string' || typeof storedHash !== 'string') {
-    return false;
-  }
-  const parts = storedHash.split('$');
-  if (parts.length !== 3 || parts[0] !== 'scrypt') {
-    return false;
-  }
-  const salt = Buffer.from(parts[1], 'base64url');
-  const expected = Buffer.from(parts[2], 'base64url');
-  if (!salt.length || !expected.length) return false;
-  const actual = crypto.scryptSync(password, salt, expected.length);
-  if (actual.length !== expected.length) return false;
-  return crypto.timingSafeEqual(actual, expected);
-};
+const supplierSessionSecret = process.env.SUPPLIER_SESSION_SECRET;
+if (!supplierSessionSecret) {
+  throw new Error('SUPPLIER_SESSION_SECRET is required.');
+}
 
 const supplierSessionSecret = process.env.SUPPLIER_SESSION_SECRET;
 if (!supplierSessionSecret) {
@@ -89,6 +78,11 @@ const supplierAuth = createSupplierAuth({
 
 app.use('/supplier', supplierAuth.attachSupplier);
 supplierAuth.mountAuthRoutes(app);
+
+app.use('/supplier', supplierAuth.attachSupplier, (req, res, next) => {
+  res.locals.supplier = req.supplier || null;
+  next();
+});
 
 const { createSupplierRouter } = require('./routes/supplier');
 app.use('/supplier', createSupplierRouter({ db, requireSupplier: supplierAuth.requireSupplier }));
