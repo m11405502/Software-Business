@@ -1,11 +1,27 @@
 const express = require('express');
+const {
+  DECIMAL_COLUMNS,
+  buildQuotationLineItems,
+  maximumDecimalValue,
+  maximumScaledValue
+} = require('../quotation-domain');
+const {
+  QuotationLifecycleError,
+  submitQuotation
+} = require('../quotation-lifecycle');
+const { isSubmissionDeadlineOpen } = require('../rfq-lifecycle');
 
-const MONEY_2DP_PATTERN = /^(?:0|[1-9]\d{0,10})(?:\.\d{1,2})?$/;
+const MAX_2DP_VALUE = maximumDecimalValue(DECIMAL_COLUMNS.lineUnitPrice, 2);
 
-function toTwoDecimalString(val) {
-  const num = Number(val);
-  if (!Number.isFinite(num)) return null;
-  return (Math.round(num * 100) / 100).toFixed(2);
+function isValidTwoDecimalInput(raw, { allowZero = false } = {}) {
+  const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(String(raw).trim());
+  if (!match) return false;
+  const whole = match[1].replace(/^0+(?=\d)/, '') || '0';
+  const frac = (match[2] || '').padEnd(2, '0');
+  const cents = BigInt(whole) * 100n + BigInt(frac);
+  const maxCents = maximumScaledValue(DECIMAL_COLUMNS.lineUnitPrice, 2);
+  if (cents > maxCents) return false;
+  return allowZero ? cents >= 0n : cents > 0n;
 }
 
 function getTaipeiTodayYmd() {
@@ -15,13 +31,6 @@ function getTaipeiTodayYmd() {
     month: '2-digit',
     day: '2-digit'
   }).format(new Date());
-}
-
-function isWithinTaipeiDeadline(deadlineYmd) {
-  if (!deadlineYmd) return true;
-  const normalized = String(deadlineYmd).slice(0, 10);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(normalized)) return false;
-  return getTaipeiTodayYmd() <= normalized;
 }
 
 function createSupplierRouter({ db, requireSupplier }) {
@@ -44,6 +53,7 @@ function createSupplierRouter({ db, requireSupplier }) {
       );
       return res.render('supplier-shelf', {
         supplier: req.supplier,
+        maxDecimalValue: MAX_2DP_VALUE,
         items: items.map(row => ({
           ...row,
           active: Number(row.is_active) === 1
@@ -66,10 +76,10 @@ function createSupplierRouter({ db, requireSupplier }) {
       !itemName || itemName.length > 255 ||
       specification.length > 500 ||
       unitCode.length > 30 ||
-      !MONEY_2DP_PATTERN.test(priceRaw) ||
-      (qtyRaw !== '' && !MONEY_2DP_PATTERN.test(qtyRaw))
+      !isValidTwoDecimalInput(priceRaw, { allowZero: true }) ||
+      (qtyRaw !== '' && !isValidTwoDecimalInput(qtyRaw, { allowZero: true }))
     ) {
-      return res.status(400).send('Invalid shelf item input.');
+      return res.status(400).send('Invalid shelf item input or exceeds column precision.');
     }
 
     try {
@@ -82,8 +92,8 @@ function createSupplierRouter({ db, requireSupplier }) {
           itemName,
           specification || null,
           unitCode,
-          toTwoDecimalString(priceRaw),
-          qtyRaw === '' ? null : toTwoDecimalString(qtyRaw)
+          priceRaw,
+          qtyRaw === '' ? null : qtyRaw
         ]
       );
       return res.redirect(303, '/supplier/shelf');
@@ -111,7 +121,7 @@ function createSupplierRouter({ db, requireSupplier }) {
     }
   });
 
-  // --- 2. RECEIVED RFQs (SENT + INVITED + WITHIN TAIPEI DEADLINE) ---
+  // --- 2. RECEIVED RFQs ---
   router.get('/rfqs', async (req, res) => {
     try {
       const todayTaipei = getTaipeiTodayYmd();
@@ -121,7 +131,8 @@ function createSupplierRouter({ db, requireSupplier }) {
                 inv.invitation_id,
                 req.title AS requirement_title,
                 q.quotation_id,
-                q.status AS quotation_status
+                q.status AS quotation_status,
+                q.verification_status
          FROM rfq_invitations inv
          JOIN rfqs r ON r.rfq_id = inv.rfq_id
          JOIN requirements req ON req.requirement_id = r.requirement_id
@@ -137,7 +148,7 @@ function createSupplierRouter({ db, requireSupplier }) {
         todayTaipei,
         rfqs: rows.map(row => ({
           ...row,
-          can_submit: isWithinTaipeiDeadline(row.response_deadline) && row.status === 'SENT'
+          can_submit: row.status === 'SENT' && isSubmissionDeadlineOpen(row.response_deadline)
         }))
       });
     } catch (err) {
@@ -157,7 +168,8 @@ function createSupplierRouter({ db, requireSupplier }) {
       const [invRows] = await db.execute(
         `SELECT inv.invitation_id, r.rfq_id, r.requirement_id, r.title, r.status,
                 DATE_FORMAT(r.response_deadline, '%Y-%m-%d') AS response_deadline,
-                req.title AS requirement_title
+                req.title AS requirement_title,
+                req.status AS requirement_status
          FROM rfq_invitations inv
          JOIN rfqs r ON r.rfq_id = inv.rfq_id
          JOIN requirements req ON req.requirement_id = r.requirement_id
@@ -181,7 +193,8 @@ function createSupplierRouter({ db, requireSupplier }) {
       );
 
       const [existingQuotes] = await db.execute(
-        `SELECT quotation_id, status, notes
+        `SELECT quotation_id, status, verification_status, notes,
+                CAST(total_amount_twd AS CHAR) AS total_amount_twd
          FROM quotations
          WHERE invitation_id = ?
          LIMIT 1`,
@@ -189,7 +202,7 @@ function createSupplierRouter({ db, requireSupplier }) {
       );
 
       let existingLineMap = new Map();
-      let quotation = existingQuotes[0] || null;
+      const quotation = existingQuotes[0] || null;
       if (quotation) {
         const [qItems] = await db.execute(
           `SELECT requirement_item_id,
@@ -215,14 +228,16 @@ function createSupplierRouter({ db, requireSupplier }) {
 
       const editable =
         rfq.status === 'SENT' &&
-        isWithinTaipeiDeadline(rfq.response_deadline) &&
-        (!quotation || quotation.status === 'DRAFT');
+        rfq.requirement_status === 'READY' &&
+        isSubmissionDeadlineOpen(rfq.response_deadline) &&
+        (!quotation || (quotation.status === 'DRAFT' && quotation.verification_status === 'UNVERIFIED'));
 
       return res.render('supplier-quotation-form', {
         supplier: req.supplier,
         rfq,
         quotation,
         editable,
+        maxDecimalValue: MAX_2DP_VALUE,
         shelfItems,
         items: reqItems.map(item => {
           const saved = existingLineMap.get(Number(item.requirement_item_id));
@@ -243,51 +258,33 @@ function createSupplierRouter({ db, requireSupplier }) {
 
   router.post('/rfqs/:rfqId/quotation', async (req, res) => {
     const rfqId = Number(req.params.rfqId);
-    const action = String(req.body.action || 'draft').trim(); // 'draft' | 'submit'
+    const action = req.body.action === 'submit' ? 'submit' : 'draft';
     const notes = String(req.body.notes || '').trim();
 
     if (!Number.isSafeInteger(rfqId) || rfqId < 1) {
       return res.status(400).send('Invalid RFQ ID.');
     }
-
-    const toArr = v => (v === undefined ? [] : Array.isArray(v) ? v : [v]);
-    const itemIds = toArr(req.body.requirement_item_id).map(Number);
-    const qtys = toArr(req.body.offered_quantity).map(s => String(s || '').trim());
-    const prices = toArr(req.body.unit_price_twd).map(s => String(s || '').trim());
-    const dates = toArr(req.body.proposed_delivery_date).map(s => String(s || '').trim());
-    const itemNotes = toArr(req.body.item_note).map(s => String(s || '').trim());
-
-    if (
-      itemIds.length === 0 ||
-      qtys.length !== itemIds.length ||
-      prices.length !== itemIds.length
-    ) {
-      return res.status(400).send('Invalid quotation line items.');
-    }
-
-    for (let i = 0; i < itemIds.length; i++) {
-      if (
-        !Number.isSafeInteger(itemIds[i]) || itemIds[i] < 1 ||
-        !MONEY_2DP_PATTERN.test(qtys[i]) || Number(qtys[i]) <= 0 ||
-        !MONEY_2DP_PATTERN.test(prices[i]) || Number(prices[i]) <= 0
-      ) {
-        return res.status(400).send(`Invalid quantity or TWD unit price on line ${i + 1} (must be > 0, up to 2 decimals).`);
-      }
+    if (notes.length > 500) {
+      return res.status(400).send('Quotation notes must be 500 characters or fewer.');
     }
 
     let connection;
+    let savedQuotationId = null;
+
     try {
       connection = await db.getConnection();
       await connection.beginTransaction();
 
-      // Lock RFQ row first and validate status, invitation ownership, and Asia/Taipei deadline
       const [rfqRows] = await connection.execute(
         `SELECT r.rfq_id, r.requirement_id, r.status,
                 DATE_FORMAT(r.response_deadline, '%Y-%m-%d') AS response_deadline,
-                inv.invitation_id
+                inv.invitation_id,
+                req.status AS requirement_status
          FROM rfqs r
          JOIN rfq_invitations inv
            ON inv.rfq_id = r.rfq_id AND inv.provider_id = ?
+         JOIN requirements req
+           ON req.requirement_id = r.requirement_id
          WHERE r.rfq_id = ?
          FOR UPDATE`,
         [req.supplier.providerId, rfqId]
@@ -301,92 +298,130 @@ function createSupplierRouter({ db, requireSupplier }) {
       const rfq = rfqRows[0];
       if (rfq.status !== 'SENT') {
         await connection.rollback();
-        return res.status(409).send(`Cannot prepare or submit quotation when RFQ status is ${rfq.status}.`);
+        return res.status(409).send(`Cannot modify quotation when RFQ status is ${rfq.status}.`);
       }
-
-      if (!isWithinTaipeiDeadline(rfq.response_deadline)) {
+      if (rfq.requirement_status !== 'READY') {
+        await connection.rollback();
+        return res.status(409).send('The source requirement is no longer ready for quotation.');
+      }
+      if (!isSubmissionDeadlineOpen(rfq.response_deadline)) {
         await connection.rollback();
         return res.status(409).send('RFQ deadline in Asia/Taipei has passed.');
       }
 
-      // Validate all submitted requirement_item_ids belong to this RFQ's requirement
       const [validReqItems] = await connection.execute(
         `SELECT item_id FROM requirement_items WHERE requirement_id = ?`,
         [rfq.requirement_id]
       );
-      const validItemSet = new Set(validReqItems.map(r => Number(r.item_id)));
-      if (itemIds.some(id => !validItemSet.has(id))) {
-        await connection.rollback();
-        return res.status(400).send('Submitted item does not belong to this RFQ requirement.');
-      }
+      const allowedIds = new Set(validReqItems.map(r => Number(r.item_id)));
 
       const [existingQuotes] = await connection.execute(
-        `SELECT quotation_id, status
+        `SELECT quotation_id, status, verification_status
          FROM quotations
          WHERE invitation_id = ?
          FOR UPDATE`,
         [rfq.invitation_id]
       );
 
-      let quotationId;
-      const nextStatus = action === 'submit' ? 'SUBMITTED' : 'DRAFT';
-
+      let existingQuantities = new Map();
       if (existingQuotes.length > 0) {
-        quotationId = existingQuotes[0].quotation_id;
-        if (existingQuotes[0].status !== 'DRAFT') {
+        if (
+          existingQuotes[0].status !== 'DRAFT' ||
+          existingQuotes[0].verification_status !== 'UNVERIFIED'
+        ) {
           await connection.rollback();
           return res.status(409).send('Submitted quotation cannot be modified.');
         }
+        const [prevLines] = await connection.execute(
+          `SELECT requirement_item_id, CAST(offered_quantity AS CHAR) AS offered_quantity
+           FROM quotation_items
+           WHERE quotation_id = ?`,
+          [existingQuotes[0].quotation_id]
+        );
+        existingQuantities = new Map(
+          prevLines.map(l => [Number(l.requirement_item_id), l.offered_quantity])
+        );
+      }
+
+      const built = buildQuotationLineItems(req.body, allowedIds, { existingQuantities });
+      if (built.error) {
+        await connection.rollback();
+        return res.status(400).send(built.error);
+      }
+
+      const firstLine = built.items[0];
+      const headerQty = firstLine.offeredQuantity;
+      const headerPrice = firstLine.unitPriceTwd;
+
+      if (existingQuotes.length > 0) {
+        savedQuotationId = Number(existingQuotes[0].quotation_id);
         await connection.execute(
           `UPDATE quotations
-           SET notes = ?, status = ?
+           SET offered_quantity = ?,
+               unit_price = ?,
+               total_amount_twd = ?,
+               notes = ?,
+               status = 'DRAFT',
+               verification_status = 'UNVERIFIED'
            WHERE quotation_id = ?`,
-          [notes || null, nextStatus, quotationId]
+          [headerQty, headerPrice, built.totalAmountTwd, notes || null, savedQuotationId]
         );
         await connection.execute(
           `DELETE FROM quotation_items WHERE quotation_id = ?`,
-          [quotationId]
+          [savedQuotationId]
         );
       } else {
         const [ins] = await connection.execute(
-          `INSERT INTO quotations (invitation_id, notes, status)
-           VALUES (?, ?, ?)`,
-          [rfq.invitation_id, notes || null, nextStatus]
+          `INSERT INTO quotations
+            (invitation_id, offered_quantity, unit_price, total_amount_twd, notes, status, verification_status)
+           VALUES (?, ?, ?, ?, ?, 'DRAFT', 'UNVERIFIED')`,
+          [rfq.invitation_id, headerQty, headerPrice, built.totalAmountTwd, notes || null]
         );
-        quotationId = ins.insertId;
+        savedQuotationId = Number(ins.insertId);
       }
 
-      for (let i = 0; i < itemIds.length; i++) {
-        const qty2 = toTwoDecimalString(qtys[i]);
-        const price2 = toTwoDecimalString(prices[i]);
-        const subtotal2 = (Math.round(Number(qty2) * Number(price2) * 100) / 100).toFixed(2);
-        const delivDate = /^\d{4}-\d{2}-\d{2}$/.test(dates[i]) ? dates[i] : null;
-
+      for (const line of built.items) {
         await connection.execute(
           `INSERT INTO quotation_items
             (quotation_id, requirement_item_id, offered_quantity, unit_price_twd, subtotal_twd, proposed_delivery_date, item_note)
            VALUES (?, ?, ?, ?, ?, ?, ?)`,
           [
-            quotationId,
-            itemIds[i],
-            qty2,
-            price2,
-            subtotal2,
-            delivDate,
-            itemNotes[i] || null
+            savedQuotationId,
+            line.requirementItemId,
+            line.offeredQuantity,
+            line.unitPriceTwd,
+            line.subtotalTwd,
+            line.proposedDeliveryDate,
+            line.itemNote
           ]
         );
       }
 
       await connection.commit();
-      return res.redirect(303, `/supplier/rfqs/${rfqId}/quotation`);
     } catch (err) {
       if (connection) await connection.rollback();
-      console.error('Save/submit supplier quotation error:', err.code || err.message);
-      return res.status(500).send('Could not save or submit quotation.');
+      console.error('Save supplier quotation draft error:', err.code || err.message);
+      return res.status(500).send('Could not save quotation.');
     } finally {
       if (connection) connection.release();
     }
+
+    if (action === 'submit') {
+      try {
+        await submitQuotation(db, {
+          quotationId: savedQuotationId,
+          authenticatedProviderId: req.supplier.providerId
+        });
+      } catch (err) {
+        if (err instanceof QuotationLifecycleError) {
+          return res.status(err.status).send(err.message);
+        }
+        console.error('Submit quotation lifecycle error:', err.code || err.message);
+        return res.status(500).send('Could not submit quotation.');
+      }
+    }
+
+    return res.redirect(303, `/supplier/rfqs/${rfqId}/quotation`);
   });
 
   return router;

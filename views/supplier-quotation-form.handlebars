@@ -14,6 +14,9 @@
 {{#if quotation}}
   <div class="alert alert-info">
     Current Quotation Status: <strong>{{quotation.status}}</strong>
+    {{#if quotation.verification_status}}
+      · Verification: <strong>{{quotation.verification_status}}</strong>
+    {{/if}}
   </div>
 {{/if}}
 
@@ -98,7 +101,7 @@
             type="text"
             name="item_note"
             class="form-control form-control-sm"
-            maxlength="255"
+            maxlength="300"
             value="{{this.item_note}}"
             {{#unless ../editable}}disabled{{/unless}}
           >
