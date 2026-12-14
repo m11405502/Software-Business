@@ -90,6 +90,11 @@ const supplierAuth = createSupplierAuth({
 app.use('/supplier', supplierAuth.attachSupplier);
 supplierAuth.mountAuthRoutes(app);
 
+app.use('/supplier', supplierAuth.attachSupplier, (req, res, next) => {
+  res.locals.supplier = req.supplier || null;
+  next();
+});
+
 const { createSupplierRouter } = require('./routes/supplier');
 app.use('/supplier', createSupplierRouter({ db, requireSupplier: supplierAuth.requireSupplier }));
 
