@@ -2,7 +2,7 @@ const crypto = require('crypto');
 
 const SUPPLIER_COOKIE_NAME = 'supplier_session';
 
-function createSupplierAuth({ db, sessionSecret, hashPassword, verifyPassword, cookieSecure = false }) {
+function createSupplierAuth({ db, sessionSecret, verifyPassword, cookieSecure = false }) {
   if (!db) throw new Error('createSupplierAuth requires db');
   if (!sessionSecret) throw new Error('createSupplierAuth requires sessionSecret');
   if (typeof verifyPassword !== 'function') {
@@ -183,7 +183,7 @@ function createSupplierAuth({ db, sessionSecret, hashPassword, verifyPassword, c
   return {
     attachSupplier,
     requireSupplier,
-    mountAuthRoutes,
+    mountAuthRoutes
   };
 }
 

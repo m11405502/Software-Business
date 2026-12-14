@@ -75,9 +75,14 @@ const verifySupplierPassword = (password, storedHash) => {
   return crypto.timingSafeEqual(actual, expected);
 };
 
+const supplierSessionSecret = process.env.SUPPLIER_SESSION_SECRET;
+if (!supplierSessionSecret) {
+  throw new Error('SUPPLIER_SESSION_SECRET is required.');
+}
+
 const supplierAuth = createSupplierAuth({
   db,
-  sessionSecret: process.env.SUPPLIER_SESSION_SECRET || 'dev-supplier-session-secret',
+  sessionSecret: supplierSessionSecret, 
   verifyPassword: verifySupplierPassword,
   cookieSecure: process.env.NODE_ENV === 'production'
 });
