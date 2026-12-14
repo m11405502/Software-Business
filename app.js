@@ -69,13 +69,6 @@ if (!supplierSessionSecret) {
   throw new Error('SUPPLIER_SESSION_SECRET is required.');
 }
 
-const supplierAuth = createSupplierAuth({
-  db,
-  sessionSecret: supplierSessionSecret, 
-  verifyPassword: verifySupplierPassword,
-  cookieSecure: process.env.NODE_ENV === 'production'
-});
-
 app.use('/supplier', supplierAuth.attachSupplier);
 supplierAuth.mountAuthRoutes(app);
 
