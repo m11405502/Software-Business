@@ -130,15 +130,20 @@ function createSupplierRouter({ db, requireSupplier }) {
                 DATE_FORMAT(r.response_deadline, '%Y-%m-%d') AS response_deadline,
                 inv.invitation_id,
                 req.title AS requirement_title,
+                req.status AS requirement_status,
+                p.status AS project_status,
                 q.quotation_id,
                 q.status AS quotation_status,
                 q.verification_status
          FROM rfq_invitations inv
          JOIN rfqs r ON r.rfq_id = inv.rfq_id
          JOIN requirements req ON req.requirement_id = r.requirement_id
+         JOIN projects p ON p.project_id = req.project_id
          LEFT JOIN quotations q ON q.invitation_id = inv.invitation_id
          WHERE inv.provider_id = ?
            AND r.status = 'SENT'
+           AND req.status = 'READY'
+           AND p.status = 'ACTIVE'
            AND (r.response_deadline IS NULL OR r.response_deadline >= ?)
          ORDER BY r.rfq_id DESC`,
         [req.supplier.providerId, todayTaipei]
@@ -148,7 +153,11 @@ function createSupplierRouter({ db, requireSupplier }) {
         todayTaipei,
         rfqs: rows.map(row => ({
           ...row,
-          can_submit: row.status === 'SENT' && isSubmissionDeadlineOpen(row.response_deadline)
+          can_submit:
+            row.status === 'SENT' &&
+            row.requirement_status === 'READY' &&
+            row.project_status === 'ACTIVE' &&
+            (row.response_deadline == null || isSubmissionDeadlineOpen(row.response_deadline))
         }))
       });
     } catch (err) {
@@ -169,10 +178,12 @@ function createSupplierRouter({ db, requireSupplier }) {
         `SELECT inv.invitation_id, r.rfq_id, r.requirement_id, r.title, r.status,
                 DATE_FORMAT(r.response_deadline, '%Y-%m-%d') AS response_deadline,
                 req.title AS requirement_title,
-                req.status AS requirement_status
+                req.status AS requirement_status,
+                p.status AS project_status
          FROM rfq_invitations inv
          JOIN rfqs r ON r.rfq_id = inv.rfq_id
          JOIN requirements req ON req.requirement_id = r.requirement_id
+         JOIN projects p ON p.project_id = req.project_id
          WHERE r.rfq_id = ? AND inv.provider_id = ?
          LIMIT 1`,
         [rfqId, req.supplier.providerId]
@@ -229,7 +240,8 @@ function createSupplierRouter({ db, requireSupplier }) {
       const editable =
         rfq.status === 'SENT' &&
         rfq.requirement_status === 'READY' &&
-        isSubmissionDeadlineOpen(rfq.response_deadline) &&
+        rfq.project_status === 'ACTIVE' &&
+        (rfq.response_deadline == null || isSubmissionDeadlineOpen(rfq.response_deadline)) &&
         (!quotation || (quotation.status === 'DRAFT' && quotation.verification_status === 'UNVERIFIED'));
 
       return res.render('supplier-quotation-form', {
@@ -279,12 +291,15 @@ function createSupplierRouter({ db, requireSupplier }) {
         `SELECT r.rfq_id, r.requirement_id, r.status,
                 DATE_FORMAT(r.response_deadline, '%Y-%m-%d') AS response_deadline,
                 inv.invitation_id,
-                req.status AS requirement_status
+                req.status AS requirement_status,
+                p.status AS project_status
          FROM rfqs r
          JOIN rfq_invitations inv
            ON inv.rfq_id = r.rfq_id AND inv.provider_id = ?
          JOIN requirements req
            ON req.requirement_id = r.requirement_id
+         JOIN projects p
+           ON p.project_id = req.project_id
          WHERE r.rfq_id = ?
          FOR UPDATE`,
         [req.supplier.providerId, rfqId]
@@ -300,11 +315,11 @@ function createSupplierRouter({ db, requireSupplier }) {
         await connection.rollback();
         return res.status(409).send(`Cannot modify quotation when RFQ status is ${rfq.status}.`);
       }
-      if (rfq.requirement_status !== 'READY') {
+      if (rfq.requirement_status !== 'READY' || rfq.project_status !== 'ACTIVE') {
         await connection.rollback();
-        return res.status(409).send('The source requirement is no longer ready for quotation.');
+        return res.status(409).send('The source requirement or project is not ready for quotation.');
       }
-      if (!isSubmissionDeadlineOpen(rfq.response_deadline)) {
+      if (rfq.response_deadline != null && !isSubmissionDeadlineOpen(rfq.response_deadline)) {
         await connection.rollback();
         return res.status(409).send('RFQ deadline in Asia/Taipei has passed.');
       }
