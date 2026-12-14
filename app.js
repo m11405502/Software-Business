@@ -64,11 +64,6 @@ if (!supplierSessionSecret) {
   throw new Error('SUPPLIER_SESSION_SECRET is required.');
 }
 
-const supplierSessionSecret = process.env.SUPPLIER_SESSION_SECRET;
-if (!supplierSessionSecret) {
-  throw new Error('SUPPLIER_SESSION_SECRET is required.');
-}
-
 const supplierAuth = createSupplierAuth({
   db,
   sessionSecret: supplierSessionSecret, 
