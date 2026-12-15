@@ -18,6 +18,7 @@ const {
 const {
   authorizeRfqComparison,
   readRfqComparison,
+  formatComparisonMoney,
   COMPARABLE_RFQ_STATUSES
 } = require('./quotation-comparison');
 const {
@@ -33,8 +34,7 @@ const {
   calculateLegacyHeaderTotal,
   calculateStoredLineSubtotal,
   calculateStoredQuotationTotal,
-  classifyCoverage,
-  formatStoredMoney
+  classifyCoverage
 } = require('./quotation-domain');
 const {
   QuotationLifecycleError,
@@ -99,6 +99,30 @@ const rfqStatusBadgeClass = status => ({
   AWARDED: 'bg-success',
   CANCELLED: 'bg-danger'
 }[status] || 'bg-secondary');
+const quotationAwardResult = (quotationId, awardedQuotationId, rfqStatus) => {
+  if (rfqStatus === 'CANCELLED') {
+    return {
+      award_result_label: 'RFQ cancelled',
+      award_result_badge_class: 'text-bg-secondary'
+    };
+  }
+  if (awardedQuotationId === null || awardedQuotationId === undefined) {
+    return {
+      award_result_label: 'Pending decision',
+      award_result_badge_class: 'text-bg-secondary'
+    };
+  }
+  if (String(quotationId) === String(awardedQuotationId)) {
+    return {
+      award_result_label: 'Awarded',
+      award_result_badge_class: 'text-bg-success'
+    };
+  }
+  return {
+    award_result_label: 'Not awarded',
+    award_result_badge_class: 'text-bg-secondary'
+  };
+};
 const positiveRouteId = value =>
   typeof value === 'string' && /^[1-9]\d*$/.test(value) &&
   Number.isSafeInteger(Number(value))
@@ -3221,6 +3245,7 @@ app.get('/quotations', async (req, res) => {
               r.rfq_id,
               r.title AS rfq_title,
               r.status AS rfq_status,
+              award.quotation_id AS awarded_quotation_id,
               pr.provider_name,
               COUNT(DISTINCT qi.quotation_item_id) AS item_count,
               COUNT(DISTINCT valid_item.item_id) AS valid_item_count,
@@ -3248,6 +3273,8 @@ app.get('/quotations', async (req, res) => {
        JOIN requirements req ON req.requirement_id = r.requirement_id
        JOIN projects p ON p.project_id = req.project_id
        JOIN providers pr ON inv.provider_id = pr.provider_id
+       LEFT JOIN engagements award
+         ON award.rfq_id = r.rfq_id AND award.status = 'ACTIVE'
        LEFT JOIN quotation_items qi ON qi.quotation_id = q.quotation_id
        LEFT JOIN requirement_items valid_item
          ON valid_item.item_id = qi.requirement_item_id
@@ -3271,7 +3298,8 @@ app.get('/quotations', async (req, res) => {
          )
        GROUP BY q.quotation_id, q.offered_quantity,
                 q.unit_price, q.status, q.verification_status,
-                r.rfq_id, r.title, r.status, pr.provider_name,
+                r.rfq_id, r.title, r.status, award.quotation_id,
+                pr.provider_name,
                 req.requirement_id,
                 p.project_id
        ORDER BY q.quotation_id DESC`,
@@ -3287,51 +3315,75 @@ app.get('/quotations', async (req, res) => {
       ]
     );
 
-    const comparedRfqIds = new Set();
-    res.render('quotations', {
-      quotations: quotations.map(row => {
-        const rfqId = String(row.rfq_id);
-        const showComparisonLink =
-          Boolean(COMPARABLE_RFQ_STATUSES[row.rfq_status]) &&
-          !comparedRfqIds.has(rfqId);
-        if (showComparisonLink) comparedRfqIds.add(rfqId);
-        return {
-          ...row,
-          show_comparison_link: showComparisonLink,
-          is_draft: row.status === 'DRAFT',
-          is_pending_pm: row.status === 'SUBMITTED' &&
-            row.verification_status === 'PENDING_PM',
-          can_verify: Number(row.can_verify) === 1 &&
-            row.status === 'SUBMITTED' &&
-            row.verification_status === 'PENDING_PM',
-          coverage_label: ({
-            NO_LINE_ITEMS: 'No line items (legacy/incomplete)',
-            INVALID: 'Invalid item references',
-            COMPLETE: 'Complete coverage (not an award decision)',
-            PARTIAL: 'Partial offer'
-          })[classifyCoverage(
-            Number(row.item_count),
-            Number(row.valid_item_count),
-            Number(row.required_item_count)
-          )],
-          display_total_twd: Number(row.item_count) > 0
-            ? formatStoredMoney(row.calculated_item_total) || 'Invalid amount'
-            : calculateLegacyHeaderTotal(
-              row.offered_quantity || 0,
-              row.unit_price || 0
-            ) || 'Invalid historical amount',
-          status_badge_class: ({
-            DRAFT: 'bg-secondary',
-            SUBMITTED: 'bg-primary'
-          })[row.status] || 'bg-secondary',
-          verification_badge_class: ({
-            UNVERIFIED: 'bg-secondary',
-            PENDING_PM: 'bg-warning text-dark',
-            VERIFIED: 'bg-success',
-            REJECTED: 'bg-danger'
-          })[row.verification_status] || 'bg-secondary'
+    const mappedQuotations = quotations.map(row => {
+      const rawTotalTwd = Number(row.item_count) > 0
+        ? row.calculated_item_total
+        : calculateLegacyHeaderTotal(
+          row.offered_quantity || 0,
+          row.unit_price || 0
+        );
+      return {
+        ...row,
+        ...quotationAwardResult(
+          row.quotation_id,
+          row.awarded_quotation_id,
+          row.rfq_status
+        ),
+        is_draft: row.status === 'DRAFT',
+        is_pending_pm: row.status === 'SUBMITTED' &&
+          row.verification_status === 'PENDING_PM',
+        can_verify: Number(row.can_verify) === 1 &&
+          row.status === 'SUBMITTED' &&
+          row.verification_status === 'PENDING_PM',
+        coverage_label: ({
+          NO_LINE_ITEMS: 'No line items (legacy/incomplete)',
+          INVALID: 'Invalid item references',
+          COMPLETE: 'Complete coverage (not an award decision)',
+          PARTIAL: 'Partial offer'
+        })[classifyCoverage(
+          Number(row.item_count),
+          Number(row.valid_item_count),
+          Number(row.required_item_count)
+        )],
+        display_total_twd: formatComparisonMoney(rawTotalTwd) ||
+          (Number(row.item_count) > 0
+            ? 'Invalid amount'
+            : 'Invalid historical amount'),
+        status_badge_class: ({
+          DRAFT: 'bg-secondary',
+          SUBMITTED: 'bg-primary'
+        })[row.status] || 'bg-secondary',
+        verification_badge_class: ({
+          UNVERIFIED: 'bg-secondary',
+          PENDING_PM: 'bg-warning text-dark',
+          VERIFIED: 'bg-success',
+          REJECTED: 'bg-danger'
+        })[row.verification_status] || 'bg-secondary'
+      };
+    });
+
+    const quotationGroups = [];
+    const groupsByRfqId = new Map();
+    for (const quotation of mappedQuotations) {
+      const rfqId = String(quotation.rfq_id);
+      let group = groupsByRfqId.get(rfqId);
+      if (!group) {
+        group = {
+          rfq_id: quotation.rfq_id,
+          rfq_title: quotation.rfq_title,
+          show_comparison_link: Boolean(
+            COMPARABLE_RFQ_STATUSES[quotation.rfq_status]
+          ),
+          quotations: []
         };
-      })
+        groupsByRfqId.set(rfqId, group);
+        quotationGroups.push(group);
+      }
+      group.quotations.push(quotation);
+    }
+
+    res.render('quotations', {
+      quotationGroups
     });
   } catch (err) {
     console.error('Quotations list error:', err.code || err.message);
@@ -3360,7 +3412,9 @@ app.get('/quotations/:id/edit', async (req, res) => {
     const [rows] = await db.execute(
       `SELECT q.quotation_id, q.offered_quantity,
               q.unit_price, q.notes, q.status, q.verification_status,
-              r.rfq_id, r.requirement_id, r.title AS rfq_title, pr.provider_name,
+              r.rfq_id, r.requirement_id, r.status AS rfq_status,
+              r.title AS rfq_title, award.quotation_id AS awarded_quotation_id,
+              pr.provider_name,
               p.project_id
        FROM quotations q
        JOIN rfq_invitations inv ON q.invitation_id = inv.invitation_id
@@ -3368,6 +3422,8 @@ app.get('/quotations/:id/edit', async (req, res) => {
        JOIN requirements req ON req.requirement_id = r.requirement_id
        JOIN projects p ON p.project_id = req.project_id
        JOIN providers pr ON inv.provider_id = pr.provider_id
+       LEFT JOIN engagements award
+         ON award.rfq_id = r.rfq_id AND award.status = 'ACTIVE'
        WHERE q.quotation_id = ? AND r.company_id = ?
          AND p.company_id = ? AND p.status = 'ACTIVE'`,
       [
@@ -3410,10 +3466,21 @@ app.get('/quotations/:id/edit', async (req, res) => {
     const storedLineItems = items.filter(item =>
       item.quotation_item_id !== null
     );
+    const rawTotalTwd = hasLineItems
+      ? calculateStoredQuotationTotal(storedLineItems) || 'Invalid amount'
+      : calculateLegacyHeaderTotal(
+        rows[0].offered_quantity || 0,
+        rows[0].unit_price || 0
+      ) || 'Invalid historical amount';
 
     res.render('quotation-edit', {
       quotation: {
         ...rows[0],
+        ...quotationAwardResult(
+          rows[0].quotation_id,
+          rows[0].awarded_quotation_id,
+          rows[0].rfq_status
+        ),
         read_only: true,
         status_badge_class: ({
           DRAFT: 'bg-secondary',
@@ -3425,25 +3492,31 @@ app.get('/quotations/:id/edit', async (req, res) => {
           VERIFIED: 'bg-success',
           REJECTED: 'bg-danger'
         })[rows[0].verification_status] || 'bg-secondary',
-        total_amount_twd: hasLineItems
-          ? calculateStoredQuotationTotal(storedLineItems) || 'Invalid amount'
-          : calculateLegacyHeaderTotal(
-            rows[0].offered_quantity || 0,
-            rows[0].unit_price || 0
-          ) || 'Invalid historical amount',
+        total_amount_twd: rawTotalTwd,
+        display_total_amount_twd:
+          formatComparisonMoney(rawTotalTwd) || rawTotalTwd,
         is_legacy: !hasLineItems
       },
-      lineItems: items.map(item => ({
-        ...item,
-        has_legacy_precision: typeof item.offered_quantity === 'string' &&
-          /^\d+\.\d{3}$/.test(item.offered_quantity),
-        subtotal_twd: item.quotation_item_id === null
+      lineItems: items.map(item => {
+        const subtotalTwd = item.quotation_item_id === null
           ? ''
           : calculateStoredLineSubtotal(
             item.offered_quantity,
             item.unit_price_twd
-          ) || 'Invalid amount'
-      }))
+          ) || 'Invalid amount';
+        return {
+          ...item,
+          has_legacy_precision: typeof item.offered_quantity === 'string' &&
+            /^\d+\.\d{3}$/.test(item.offered_quantity),
+          subtotal_twd: subtotalTwd,
+          display_unit_price_twd: item.quotation_item_id === null
+            ? ''
+            : formatComparisonMoney(item.unit_price_twd) || 'Invalid amount',
+          display_subtotal_twd: subtotalTwd
+            ? formatComparisonMoney(subtotalTwd) || 'Invalid amount'
+            : ''
+        };
+      })
     });
   } catch (err) {
     console.error('Quotation view error:', err.code || err.message);

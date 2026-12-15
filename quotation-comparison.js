@@ -495,6 +495,7 @@ module.exports = {
   COMPARABLE_RFQ_STATUSES,
   authorizeRfqComparison,
   buildRfqComparison,
+  formatComparisonMoney,
   parseRequiredQuantity,
   readRfqComparison
 };
