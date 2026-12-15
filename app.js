@@ -172,7 +172,10 @@ app.get('/', (req, res) => {
 });
 
 app.get('/contractor/login', (req, res) => {
-  res.render('contractor-login', { landingPage: true });
+  res.render('contractor-login', {
+    landingPage: true,
+    showLandingSupplierLogin: true
+  });
 });
 
 app.post('/contractor/login', contractorAuth.login);

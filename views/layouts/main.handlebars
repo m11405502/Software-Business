@@ -221,9 +221,11 @@
       </div>
 
       {{#if landingPage}}
-      <div class="d-flex align-items-center gap-2 ms-auto">
-        <a class="btn btn-outline-light btn-sm" href="/supplier/login">Supplier Login</a>
-      </div>
+        {{#if showLandingSupplierLogin}}
+          <div class="d-flex align-items-center gap-2 ms-auto">
+            <a class="btn btn-outline-light btn-sm" href="/supplier/login">Supplier Login</a>
+          </div>
+        {{/if}}
       {{else}}
       <button
         class="navbar-toggler"
