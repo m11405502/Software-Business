@@ -2811,6 +2811,18 @@ app.get('/rfqs/:id/comparison', async (req, res) => {
     const canEvaluate = Boolean(
       award && !evaluation && assignedProjectManager
     );
+    const awardedQuotationId = award ? String(award.quotation_id) : null;
+    const quotationSummaries = comparison.quotations.map(quotation => ({
+      ...quotation,
+      isAwarded: awardedQuotationId !== null &&
+        quotation.quotationId === awardedQuotationId
+    }));
+    const awardQuotationIncluded = Boolean(
+      awardedQuotationId &&
+      quotationSummaries.some(
+        quotation => quotation.isAwarded
+      )
+    );
     const awardCandidates = comparison.quotations
       .filter(quotation =>
         quotation.coverageLabel === 'Complete item coverage' &&
@@ -2823,12 +2835,15 @@ app.get('/rfqs/:id/comparison', async (req, res) => {
         quotationId: quotation.quotationId,
         supplierName: quotation.supplierName,
         actualTotalTwd: quotation.actualTotalTwd,
+        displayTotalTwd: quotation.displayTotalTwd,
         hasDeliveryDelay: [...quotation.offersByItem.values()].some(
           offer => offer.deliveryStatus === 'LATE'
         )
       }));
     return res.render('rfq-comparison', {
       comparison,
+      quotationSummaries,
+      awardQuotationIncluded,
       returnToRfq: res.locals.contractorIsProcurementOfficer,
       canAward,
       canEvaluate,
