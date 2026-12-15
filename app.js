@@ -1703,6 +1703,17 @@ const [requirements] = await db.execute(
      rc.category_name,
      DATE_FORMAT(r.needed_by, '%Y-%m-%d') AS needed_by,
      r.status,
+     EXISTS (
+       SELECT 1
+       FROM rfqs linked_rfq
+       WHERE linked_rfq.requirement_id = r.requirement_id
+     ) AS has_linked_rfq,
+     EXISTS (
+       SELECT 1
+       FROM rfqs locked_rfq
+       WHERE locked_rfq.requirement_id = r.requirement_id
+         AND locked_rfq.status IN ('SENT', 'CLOSED', 'AWARDED')
+     ) AS header_locked,
      DATE_FORMAT(
        DATE_ADD(r.created_at, INTERVAL 8 HOUR),
        '%Y-%m-%d %H:%i'
@@ -1720,6 +1731,11 @@ const [requirements] = await db.execute(
     if (requirements.length === 0) {
       return res.status(404).send('Requirement not found.');
     }
+    const hasLinkedRfq = Number(requirements[0].has_linked_rfq) === 1;
+    const headerLocked = Number(requirements[0].header_locked) === 1;
+    const fullyLocked = hasLinkedRfq &&
+      headerLocked &&
+      requirements[0].status === 'READY';
 
     const [items] = await db.execute(
       `SELECT ri.line_no, ri.resource_id, ri.item_description,
@@ -1844,7 +1860,11 @@ const [requirements] = await db.execute(
     res.render('requirement-detail', {
       requirement: {
         ...requirements[0],
-        needed_by: requirements[0].needed_by || 'Not specified'
+        needed_by: requirements[0].needed_by || 'Not specified',
+        has_linked_rfq: hasLinkedRfq,
+        header_locked: headerLocked,
+        items_locked: hasLinkedRfq,
+        fully_locked: fullyLocked
       },
       items: items.map(item => ({ ...item })),
       matching: {
@@ -1889,6 +1909,11 @@ app.get('/requirements/:id/edit', async (req, res) => {
          r.status,
          EXISTS (
            SELECT 1
+           FROM rfqs linked_rfq
+           WHERE linked_rfq.requirement_id = r.requirement_id
+         ) AS has_linked_rfq,
+         EXISTS (
+           SELECT 1
            FROM rfqs locked_rfq
            WHERE locked_rfq.requirement_id = r.requirement_id
              AND locked_rfq.status IN ('SENT', 'CLOSED', 'AWARDED')
@@ -1905,6 +1930,14 @@ app.get('/requirements/:id/edit', async (req, res) => {
     }
 
     const requirement = requirements[0];
+    requirement.has_linked_rfq =
+      Number(requirement.has_linked_rfq) === 1;
+    requirement.header_locked =
+      Number(requirement.header_locked) === 1;
+    requirement.items_locked = requirement.has_linked_rfq;
+    requirement.status_locked = requirement.header_locked &&
+      requirement.status === 'READY';
+    requirement.fully_locked = requirement.status_locked;
 
     const [projects] = await db.execute(
       `SELECT project_id, project_name
@@ -1970,8 +2003,7 @@ app.get('/requirements/:id/edit', async (req, res) => {
 
     res.render('requirement-edit', {
       requirement: {
-        ...requirement,
-        header_locked: Number(requirement.header_locked) === 1
+        ...requirement
       },
       projects: projects.map(p => ({
         ...p,
@@ -2003,7 +2035,9 @@ app.get('/requirements/:id/edit', async (req, res) => {
           inactive: Number(c.is_active) !== 1
           }))
       })),
-      statuses: ['DRAFT', 'READY', 'CANCELLED'].map(status => ({
+      statuses: (requirement.header_locked
+        ? ['READY']
+        : ['DRAFT', 'READY', 'CANCELLED']).map(status => ({
         value: status,
         selected: requirement.status === status
       }))
@@ -2536,6 +2570,26 @@ app.post('/requirements/:id/delete', async (req, res) => {
     if (requirements.length === 0) {
       await connection.rollback();
       return res.status(404).send('Requirement not found.');
+    }
+
+    const [linkedRfqs] = await connection.execute(
+      `SELECT rfq_id, status
+       FROM rfqs
+       WHERE requirement_id = ?
+       ORDER BY rfq_id
+       FOR UPDATE`,
+      [requirementId]
+    );
+    if (linkedRfqs.length > 0) {
+      await connection.rollback();
+      const hasIssuedRfq = linkedRfqs.some(rfq =>
+        ['SENT', 'CLOSED', 'AWARDED'].includes(rfq.status)
+      );
+      return res.status(409).send(
+        hasIssuedRfq
+          ? 'A requirement linked to a sent, closed, or awarded RFQ cannot be deleted.'
+          : 'A requirement linked to an RFQ cannot be deleted.'
+      );
     }
 
     // Delete requirement and its associated items.

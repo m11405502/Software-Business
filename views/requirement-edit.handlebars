@@ -5,6 +5,18 @@
   Back to Requirement Details
 </a>
 
+{{#if requirement.has_linked_rfq}}
+<div class="alert alert-info" role="status">
+  {{#if requirement.fully_locked}}
+  This requirement is read-only because its linked RFQ is issued, closed, or awarded.
+  {{else}}
+  A linked RFQ prevents changes to the project, category, and item details, and
+  prevents deletion. The title and Needed By date remain editable until the RFQ
+  is issued, closed, or awarded.
+  {{/if}}
+</div>
+{{/if}}
+
 <form id="editRequirementForm"
       action="/requirements/{{requirement.requirement_id}}/update"
       method="POST">
@@ -27,24 +39,32 @@
       </div>
       <div class="mb-3">
         <label class="form-label">Project</label>
-        <select name="project_id" class="form-select" required>
+        <select name="project_id" class="form-select" required
+                {{#if requirement.has_linked_rfq}}disabled{{/if}}>
           {{#each projects}}
           <option value="{{project_id}}" {{#if selected}}selected{{/if}}>
             {{project_name}}
           </option>
           {{/each}}
         </select>
+        {{#if requirement.has_linked_rfq}}
+        <input type="hidden" name="project_id" value="{{requirement.project_id}}">
+        {{/if}}
       </div>
       <div class="mb-3">
         <label class="form-label">Resource Category</label>
         <select name="category_id" id="requirementCategory"
-                class="form-select" required>
+                class="form-select" required
+                {{#if requirement.has_linked_rfq}}disabled{{/if}}>
           {{#each categories}}
           <option value="{{category_id}}" {{#if selected}}selected{{/if}}>
             {{category_name}}
           </option>
           {{/each}}
         </select>
+        {{#if requirement.has_linked_rfq}}
+        <input type="hidden" name="category_id" value="{{requirement.category_id}}">
+        {{/if}}
         <div class="form-text">
           Item classifications and resources must match this category.
         </div>
@@ -66,6 +86,14 @@
       </div>
       <div class="mb-3">
         <label class="form-label">Status</label>
+        {{#if requirement.status_locked}}
+        <input type="hidden" name="status" value="{{requirement.status}}">
+        <select class="form-select" disabled>
+          {{#each statuses}}
+          <option value="{{value}}" selected>{{value}}</option>
+          {{/each}}
+        </select>
+        {{else}}
         <select name="status" class="form-select" required>
           {{#each statuses}}
           <option value="{{value}}" {{#if selected}}selected{{/if}}>
@@ -73,6 +101,7 @@
           </option>
           {{/each}}
         </select>
+        {{/if}}
       </div>
     </div>
   </div>
@@ -86,6 +115,25 @@
         The category is inherited from the requirement. Units are retrieved
         from Resource Master. Legacy items remain unlinked until you select a resource.
       </p>
+      {{#if requirement.items_locked}}
+      <div class="alert alert-secondary" role="note">
+        Resource items, quantities, units, specifications, and delivery destinations
+        are read-only while any RFQ is linked to this requirement.
+      </div>
+      {{#each items}}
+      <input type="hidden" name="item_id[]" value="{{item_id}}">
+      <input type="hidden" name="item_description[]" value="{{item_description}}">
+      <input type="hidden" name="required_qty[]" value="{{required_qty}}">
+      <input type="hidden" name="classification_id[]" value="{{classification_id}}">
+      <input type="hidden" name="resource_id[]" value="{{resource_id}}">
+      <input type="hidden" name="unit_change_confirmed[]" value="">
+      <input type="hidden" name="material_specification[]"
+             value="{{material_specification}}">
+      <input type="hidden" name="delivery_destination[]"
+             value="{{delivery_destination}}">
+      {{/each}}
+      {{/if}}
+      <fieldset {{#if requirement.items_locked}}disabled{{/if}}>
       <div id="requirementItems">
         {{#each items}}
         <div class="requirement-item border rounded p-3 mb-3"
@@ -184,16 +232,19 @@
                    maxlength="500">
           </div>
 
-          <button type="button" class="btn btn-outline-danger btn-sm remove-item">
+          <button type="button" class="btn btn-outline-danger btn-sm remove-item"
+                  {{#if ../requirement.items_locked}}disabled{{/if}}>
             Remove Item
           </button>
         </div>
         {{/each}}
       </div>
 
-      <button type="button" id="addItem" class="btn btn-outline-primary">
+      <button type="button" id="addItem" class="btn btn-outline-primary"
+              {{#if requirement.items_locked}}disabled{{/if}}>
         + Add Item
       </button>
+      </fieldset>
       <p class="text-muted mt-3">
         A requirement must contain at least one item. Maximum: 30 items.
       </p>
@@ -203,7 +254,11 @@
   <div class="d-flex gap-2 mb-4">
     <a href="/requirements/{{requirement.requirement_id}}"
        class="btn btn-outline-secondary">Cancel</a>
-    <button type="submit" class="btn btn-primary">Save Changes</button>
+    <button type="submit" class="btn btn-primary"
+            {{#if requirement.fully_locked}}disabled{{/if}}>Save Changes</button>
+    {{#if requirement.fully_locked}}
+    <span class="align-self-center text-muted">No editable fields remain.</span>
+    {{/if}}
   </div>
 </form>
 

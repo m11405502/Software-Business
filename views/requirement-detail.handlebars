@@ -4,11 +4,29 @@
   <a href="/requirements" class="btn btn-outline-secondary">
     Back to Requirements
   </a>
+  {{#unless requirement.fully_locked}}
   <a href="/requirements/{{requirement.requirement_id}}/edit"
      class="btn btn-primary">
     Update Requirement
   </a>
+  {{/unless}}
 </div>
+
+{{#if requirement.has_linked_rfq}}
+<div class="alert alert-info" role="status">
+  {{#if requirement.fully_locked}}
+  This requirement is read-only because a linked RFQ is issued, closed, or awarded.
+  {{else}}
+  A linked RFQ prevents changes to the project, category, and item details, and
+  prevents deletion.
+    {{#if requirement.header_locked}}
+    The title and Needed By date are also locked because the RFQ is issued, closed, or awarded.
+    {{else}}
+    The title and Needed By date can still be updated until an RFQ is issued, closed, or awarded.
+    {{/if}}
+  {{/if}}
+</div>
+{{/if}}
 
 <div class="card mb-4">
   <div class="card-header">
@@ -71,8 +89,12 @@
         <td class="text-end">{{quantity_display}}</td>
         <td>{{unit_code}}</td>
         <td>
+          {{#unless ../requirement.items_locked}}
           <a href="/requirements/{{../requirement.requirement_id}}/edit"
              class="btn btn-sm btn-outline-primary">Update</a>
+          {{else}}
+          <span class="small text-muted">Read only</span>
+          {{/unless}}
         </td>
       </tr>
       {{else}}
@@ -148,6 +170,7 @@
 </div>
 
 <hr class="my-4">
+{{#unless requirement.has_linked_rfq}}
 <div class="mb-5">
   <p class="text-muted small">
     Deleting this requirement will permanently remove the requirement and all
@@ -162,3 +185,4 @@
     </button>
   </form>
 </div>
+{{/unless}}
