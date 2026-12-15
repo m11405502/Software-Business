@@ -2814,6 +2814,7 @@ app.get('/rfqs/:id', async (req, res) => {
     res.render('rfq-detail', {
       rfq: {
         ...rfqs[0],
+        can_view_requirement: true,
         ...rfqDetailStatusFlags(rfqs[0].status),
         can_compare: Boolean(COMPARABLE_RFQ_STATUSES[rfqs[0].status]),
         status_class: rfqStatusBadgeClass(rfqs[0].status)
