@@ -30,6 +30,7 @@ test('Project Manager navigation excludes Procurement Officer pages', () => {
     projectManager: true
   });
 
+  assert.match(html, /href="\/project-manager\/dashboard">Dashboard<\/a>/);
   assert.match(html, /href="\/quotations">Quotations<\/a>/);
   assert.match(html, /action="\/contractor\/logout"/);
   assert.match(html, /class="navbar-brand procuone-brand mb-0" href="\/"/);
@@ -42,6 +43,12 @@ test('Project Manager navigation excludes Procurement Officer pages', () => {
   ]) {
     assert.doesNotMatch(html, new RegExp(`href="${route}"`));
   }
+  const dashboardIndex = html.indexOf('href="/project-manager/dashboard"');
+  const quotationsIndex = html.indexOf('href="/quotations"');
+  const logoutIndex = html.indexOf('action="/contractor/logout"');
+  assert.ok(dashboardIndex < quotationsIndex);
+  assert.ok(quotationsIndex < logoutIndex);
+  assert.equal((html.match(/href="\/project-manager\/dashboard"/g) || []).length, 1);
 });
 
 test('Procurement Officer navigation follows the procurement workflow order', () => {
@@ -66,6 +73,8 @@ test('Procurement Officer navigation follows the procurement workflow order', ()
     previousIndex = index;
   }
   assert.match(html, /href="\/requirements">Procurement Requirements<\/a>/);
+  assert.match(html, /href="\/contractor\/dashboard">Dashboard<\/a>/);
+  assert.doesNotMatch(html, /href="\/project-manager\/dashboard"/);
   assert.match(html, /href="\/rfqs">RFQs<\/a>/);
   assert.match(html, /href="\/quotations">Quotations<\/a>/);
   const logoutIndex = html.indexOf('action="/contractor/logout"');
@@ -98,7 +107,16 @@ test('contractor dashboard identifies implemented MVP modules and future limits'
     assert.match(dashboardSource, new RegExp(moduleName));
     assert.match(dashboardSource, new RegExp(description));
   }
-  assert.equal((dashboardSource.match(/>Implemented MVP</g) || []).length, 6);
+  assert.equal((dashboardSource.match(/>Implemented MVP</g) || []).length, 0);
+  assert.match(dashboardSource, /Overview of the procurement workflow\./);
+  assert.equal(
+    (dashboardSource.match(/class="dashboard-workflow-step is-current h-100"/g) || []).length,
+    6
+  );
+  assert.equal(
+    (dashboardSource.match(/class="h6 fw-bold mb-2"/g) || []).length,
+    6
+  );
   assert.match(
     dashboardSource,
     /Fulfillment tracking, actual delivery performance, and material quality evaluation remain future capabilities\./

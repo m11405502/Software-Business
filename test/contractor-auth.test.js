@@ -144,7 +144,7 @@ test('contractor login redirects by assigned project roles', async t => {
     {
       name: 'Project Manager only',
       roles: [PROJECT_ROLE_CODES.PROJECT_MANAGER],
-      location: '/quotations',
+      location: '/project-manager/dashboard',
       procurementOfficer: false,
       projectManager: true
     },

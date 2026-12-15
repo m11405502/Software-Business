@@ -182,6 +182,90 @@ app.post('/contractor/login', contractorAuth.login);
 app.post('/contractor/logout', contractorAuth.logout);
 
 app.get(
+  '/project-manager/dashboard',
+  contractorAuth.requireContractor,
+  async (req, res) => {
+    try {
+      if (!await contractorAuth.hasAnyAssignedProjectRole(
+        req.contractor,
+        [PROJECT_ROLE_CODES.PROJECT_MANAGER]
+      )) {
+        return res.status(403).send('Project access is not authorized.');
+      }
+
+      const [rows] = await db.execute(
+        `WITH assigned_pm_projects AS (
+           SELECT DISTINCT p.project_id, p.company_id
+           FROM projects p
+           JOIN project_assignments pa ON pa.project_id = p.project_id
+           JOIN company_memberships cm
+             ON cm.membership_id = pa.membership_id
+            AND cm.company_id = p.company_id
+           JOIN roles assigned_role ON assigned_role.role_id = pa.role_id
+           WHERE p.company_id = ?
+             AND p.status = 'ACTIVE'
+             AND cm.membership_id = ?
+             AND cm.user_id = ?
+             AND cm.status = 'ACTIVE'
+             AND assigned_role.role_code = ?
+             AND assigned_role.scope = 'PROJECT'
+         )
+         SELECT
+           (SELECT COUNT(*)
+            FROM assigned_pm_projects) AS assignedProjects,
+           (SELECT COUNT(DISTINCT q.quotation_id)
+            FROM assigned_pm_projects pm
+            JOIN requirements req ON req.project_id = pm.project_id
+            JOIN rfqs r
+              ON r.requirement_id = req.requirement_id
+             AND r.company_id = pm.company_id
+            JOIN rfq_invitations inv ON inv.rfq_id = r.rfq_id
+            JOIN quotations q ON q.invitation_id = inv.invitation_id
+            WHERE q.status = 'SUBMITTED'
+              AND q.verification_status = 'PENDING_PM'
+           ) AS quotationsPendingVerification,
+           (SELECT COUNT(DISTINCT r.rfq_id)
+            FROM assigned_pm_projects pm
+            JOIN requirements req ON req.project_id = pm.project_id
+            JOIN rfqs r
+              ON r.requirement_id = req.requirement_id
+             AND r.company_id = pm.company_id
+            WHERE r.status IN ('SENT', 'CLOSED')
+           ) AS rfqsForReview,
+           (SELECT COUNT(DISTINCT r.rfq_id)
+            FROM assigned_pm_projects pm
+            JOIN requirements req ON req.project_id = pm.project_id
+            JOIN rfqs r
+              ON r.requirement_id = req.requirement_id
+             AND r.company_id = pm.company_id
+            WHERE r.status = 'AWARDED'
+              AND EXISTS (
+                SELECT 1
+                FROM engagements e
+                WHERE e.rfq_id = r.rfq_id
+                  AND e.status = 'ACTIVE'
+              )
+           ) AS awardedRfqs`,
+        [
+          req.contractor.companyId,
+          req.contractor.membershipId,
+          req.contractor.userId,
+          PROJECT_ROLE_CODES.PROJECT_MANAGER
+        ]
+      );
+      return res.render('project-manager-dashboard', {
+        company: { company_name: req.contractor.companyName },
+        summaryCounts: rows[0]
+      });
+    } catch (error) {
+      console.error('Project Manager dashboard error:',
+        error.code || error.name);
+      return res.status(500).send('Could not load Project Manager dashboard.');
+    }
+  }
+);
+
+app.get(
   '/contractor/dashboard',
   contractorAuth.requireContractor,
   async (req, res) => {
