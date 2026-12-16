@@ -9,6 +9,12 @@
     <strong>Verification:</strong>
     <span class="badge {{quotation.verification_badge_class}}">{{quotation.verification_status}}</span>
   </p>
+  <p>
+    <strong>Award Result:</strong>
+    <span class="badge {{quotation.award_result_badge_class}}">
+      {{quotation.award_result_label}}
+    </span>
+  </p>
   {{#if quotation.is_legacy}}
     <div class="alert alert-warning" role="status">
       This historical quotation has no item-level allocation. Its existing header values are preserved; no item lines were inferred.
@@ -37,8 +43,8 @@
           <td>{{this.required_qty}}</td>
           <td>{{this.unit_code}}</td>
           <td>{{#if this.quotation_item_id}}{{this.offered_quantity}}{{else}}—{{/if}}</td>
-          <td>{{#if this.quotation_item_id}}{{this.unit_price_twd}}{{else}}—{{/if}}</td>
-          <td class="text-end">{{#if this.quotation_item_id}}{{this.subtotal_twd}}{{else}}—{{/if}}</td>
+          <td>{{#if this.quotation_item_id}}{{this.display_unit_price_twd}}{{else}}—{{/if}}</td>
+          <td class="text-end">{{#if this.quotation_item_id}}{{this.display_subtotal_twd}}{{else}}—{{/if}}</td>
           <td>{{this.proposed_delivery_date}}</td>
           <td>{{this.item_note}}</td>
         </tr>
@@ -49,7 +55,7 @@
       <tfoot>
         <tr>
           <th colspan="6" class="text-end">Total Amount (TWD)</th>
-          <th class="text-end">{{quotation.total_amount_twd}}</th>
+          <th class="text-end">{{quotation.display_total_amount_twd}}</th>
           <th colspan="2"></th>
         </tr>
       </tfoot>

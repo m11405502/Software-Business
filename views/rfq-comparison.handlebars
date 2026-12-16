@@ -143,68 +143,151 @@
   only when item coverage and quantities are identical; totals across different
   scopes or quantities are not directly comparable. This page does not rank
   suppliers or recommend an award. Quantity fulfillment is assessed per item
-  and unit; quantities are never added across units. Delivery dates use
-  calendar-date comparison against the needed-by date.
+  and unit; quantities are never added across units. Proposed delivery dates
+  are compared with the needed-by date and do not represent actual delivery
+  performance.
 </div>
 
-{{#if comparison.matrixItems.length}}
-<h3 class="h5">Side-by-side item comparison</h3>
+<h3 class="h5">Quotation summary</h3>
 <div class="table-responsive mb-4">
-  <table class="table table-bordered align-middle">
+  <table class="table table-sm table-bordered align-middle rfq-comparison-table rfq-comparison-summary-table">
     <thead class="table-light">
       <tr>
-        <th scope="col">Required item</th>
-        <th scope="col">Required quantity</th>
+        <th scope="col">Comparison parameter</th>
         {{#each comparison.quotations}}
         <th scope="col">
-          <div>{{this.supplierName}}</div>
-          <div class="small text-muted">Quotation #{{this.quotationId}}</div>
-          <div class="small">Actual total: TWD {{this.actualTotalTwd}}</div>
-          <div class="small">{{this.coverageLabel}}</div>
-          <div class="small">{{this.quantityLabel}}</div>
-          <span class="badge bg-secondary">{{this.scopeLabel}}</span>
+          <span class="comparison-supplier-name">{{this.supplierName}}</span>
         </th>
+        {{else}}
+        <th scope="col">No eligible quotations</th>
         {{/each}}
       </tr>
     </thead>
     <tbody>
-      {{#each comparison.matrixItems}}
       <tr>
-        <th scope="row">{{this.lineNo}}. {{this.description}}</th>
-        <td class="text-nowrap">{{this.requiredQuantity}} {{this.unitCode}}</td>
-        {{#each this.offers}}
-        <td>
-          {{#if this.offered}}
-          <dl class="mb-0">
-            <dt class="small">Offered quantity</dt>
-            <dd>{{this.offeredQuantity}} {{this.unitCode}}</dd>
-            <dt class="small">Unit price</dt>
-            <dd>TWD {{this.unitPriceTwd}}</dd>
-            <dt class="small">Subtotal</dt>
-            <dd>TWD {{this.subtotalTwd}}</dd>
-            <dt class="small">Quantity fulfillment</dt>
-            <dd>{{this.quantityStatusLabel}}</dd>
-            <dt class="small">Delivery</dt>
-            <dd>
-              {{this.deliveryStatusLabel}}
-              {{#if this.proposedDeliveryDate}}({{this.proposedDeliveryDate}}){{/if}}
-            </dd>
-            {{#if this.itemNote}}
-            <dt class="small">Supplier note</dt>
-            <dd>{{this.itemNote}}</dd>
-            {{/if}}
-          </dl>
-          {{else}}
-          <strong>{{this.quantityStatusLabel}}</strong>
-          <div class="small">{{this.deliveryStatusLabel}}</div>
-          {{/if}}
-        </td>
+        <th scope="row">Quotation ID</th>
+        {{#each comparison.quotations}}
+        <td>#{{this.quotationId}}</td>
+        {{else}}
+        <td class="text-muted">—</td>
         {{/each}}
       </tr>
-      {{/each}}
+      <tr>
+        <th scope="row">Total quotation amount (TWD)</th>
+        {{#each comparison.quotations}}
+        <td class="text-end text-nowrap">{{this.displayTotalTwd}}</td>
+        {{else}}
+        <td class="text-muted">—</td>
+        {{/each}}
+      </tr>
+      <tr>
+        <th scope="row">Item coverage</th>
+        {{#each comparison.quotations}}
+        <td>{{this.coverageLabel}}</td>
+        {{else}}
+        <td class="text-muted">—</td>
+        {{/each}}
+      </tr>
+      <tr>
+        <th scope="row">Quantity fulfillment for offered items</th>
+        {{#each comparison.quotations}}
+        <td>{{this.quantityLabel}}</td>
+        {{else}}
+        <td class="text-muted">—</td>
+        {{/each}}
+      </tr>
+      <tr>
+        <th scope="row">Offer scope group</th>
+        {{#each comparison.quotations}}
+        <td><span class="badge bg-secondary">{{this.scopeLabel}}</span></td>
+        {{else}}
+        <td class="text-muted">—</td>
+        {{/each}}
+      </tr>
+      <tr>
+        <th scope="row">Recorded award result</th>
+        {{#if award}}
+          {{#if awardQuotationIncluded}}
+            {{#each quotationSummaries}}
+            <td>
+              {{#if this.isAwarded}}
+              <span class="badge text-bg-success">Awarded</span>
+              {{else}}
+              <span class="badge text-bg-secondary">Not awarded</span>
+              {{/if}}
+            </td>
+            {{/each}}
+          {{else}}
+            <td{{#if comparison.hasQuotations}} colspan="{{quotationSummaries.length}}"{{/if}}>
+              <span class="badge text-bg-success">Awarded</span>
+              {{award.provider_name}} — Quotation #{{award.quotation_id}}.
+              This quotation is not in the eligible comparison offers.
+            </td>
+          {{/if}}
+        {{else}}
+          <td{{#if comparison.hasQuotations}} colspan="{{comparison.quotations.length}}"{{/if}}>
+            No recorded supplier award.
+          </td>
+        {{/if}}
+      </tr>
     </tbody>
   </table>
 </div>
+
+{{#if comparison.matrixItems.length}}
+<h3 class="h5">Detailed item comparison</h3>
+{{#each comparison.matrixItems}}
+<section class="mb-4" aria-label="Item {{this.lineNo}}: {{this.description}}">
+  <h4 class="h6 fw-bold mb-1">Item {{this.lineNo}} — {{this.description}}</h4>
+  <p class="small text-secondary mb-2">
+    Required quantity: <strong>{{this.requiredQuantity}} {{this.unitCode}}</strong>
+  </p>
+  <div class="table-responsive">
+    <table class="table table-sm table-bordered align-middle rfq-comparison-table rfq-comparison-item-table">
+      <thead class="table-light">
+        <tr>
+          <th scope="col">Supplier</th>
+          <th scope="col">Offered quantity</th>
+          <th scope="col">Unit price (TWD)</th>
+          <th scope="col">Subtotal (TWD)</th>
+          <th scope="col">Quantity fulfillment</th>
+          <th scope="col">Proposed delivery date</th>
+          <th scope="col">Schedule vs needed-by</th>
+          <th scope="col">Supplier note</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{#each this.offers}}
+        <tr>
+          <th scope="row">
+            <span class="comparison-supplier-name">{{this.supplierName}}</span>
+            <span class="d-block small text-muted">Quotation #{{this.quotationId}}</span>
+          </th>
+          {{#if this.offered}}
+          <td class="text-end text-nowrap">{{this.offeredQuantity}} {{this.unitCode}}</td>
+          <td class="text-end text-nowrap">{{this.displayUnitPriceTwd}}</td>
+          <td class="text-end text-nowrap">{{this.displaySubtotalTwd}}</td>
+          <td>{{this.quantityStatusLabel}}</td>
+          <td class="text-nowrap">
+            {{#if this.proposedDeliveryDate}}{{this.proposedDeliveryDate}}{{else}}Not specified{{/if}}
+          </td>
+          <td>{{this.deliveryStatusLabel}}</td>
+          <td class="comparison-note">
+            {{#if this.itemNote}}{{this.itemNote}}{{else}}—{{/if}}
+          </td>
+          {{else}}
+          <td colspan="7">
+            <span class="badge text-bg-secondary">Not offered</span>
+            <span class="small text-secondary">This required item is missing from this quotation.</span>
+          </td>
+          {{/if}}
+        </tr>
+        {{/each}}
+      </tbody>
+    </table>
+  </div>
+</section>
+{{/each}}
 {{else}}
 <div class="alert alert-warning" role="status">
   This RFQ has no requirement items to compare.
@@ -225,7 +308,7 @@
           class="card card-body mb-2">
       <input type="hidden" name="quotation_id" value="{{this.quotationId}}">
       <h4 class="h6 mb-2">{{this.supplierName}} — Quotation #{{this.quotationId}}</h4>
-      <p class="mb-2">Verified total: TWD {{this.actualTotalTwd}}</p>
+      <p class="mb-2">Verified total: TWD {{this.displayTotalTwd}}</p>
       {{#if this.hasDeliveryDelay}}
       <p class="alert alert-warning py-2 mb-2" role="status">
         One or more proposed delivery dates are late. Review before selecting;

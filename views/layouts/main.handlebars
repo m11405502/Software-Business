@@ -158,6 +158,33 @@
       border-left-color: var(--procuone-secondary);
     }
 
+    .rfq-comparison-table {
+      table-layout: fixed;
+    }
+
+    .rfq-comparison-summary-table {
+      min-width: 48rem;
+    }
+
+    .rfq-comparison-summary-table th:first-child,
+    .rfq-comparison-summary-table td:first-child {
+      width: 13rem;
+    }
+
+    .rfq-comparison-item-table {
+      min-width: 78rem;
+    }
+
+    .rfq-comparison-item-table th:first-child,
+    .rfq-comparison-item-table td:first-child {
+      width: 13rem;
+    }
+
+    .comparison-supplier-name,
+    .comparison-note {
+      overflow-wrap: anywhere;
+    }
+
     .capability-mark {
       align-items: center;
       background-color: #E3F1EF;
@@ -194,9 +221,11 @@
       </div>
 
       {{#if landingPage}}
-      <div class="d-flex align-items-center gap-2 ms-auto">
-        <a class="btn btn-outline-light btn-sm" href="/supplier/login">Supplier Login</a>
-      </div>
+        {{#if showLandingSupplierLogin}}
+          <div class="d-flex align-items-center gap-2 ms-auto">
+            <a class="btn btn-outline-light btn-sm" href="/supplier/login">Supplier Login</a>
+          </div>
+        {{/if}}
       {{else}}
       <button
         class="navbar-toggler"
@@ -236,16 +265,19 @@
             <a class="nav-link" href="/suppliers">Supplier Registry</a>
           </li>
           <li class="nav-item">
-            <a class="nav-link" href="/rfqs">Draft RFQs</a>
-          </li>
-          <li class="nav-item">
             <a class="nav-link" href="/requirements">Procurement Requirements</a>
           </li>
           <li class="nav-item">
-            <a class="nav-link" href="/quotations">Draft Quotations</a>
+            <a class="nav-link" href="/rfqs">RFQs</a>
+          </li>
+          <li class="nav-item">
+            <a class="nav-link" href="/quotations">Quotations</a>
           </li>
           {{else}}
           {{#if contractorIsProjectManager}}
+          <li class="nav-item">
+            <a class="nav-link" href="/project-manager/dashboard">Dashboard</a>
+          </li>
           <li class="nav-item">
             <a class="nav-link" href="/quotations">Quotations</a>
           </li>
@@ -264,13 +296,13 @@
             <a class="nav-link" href="/suppliers">Supplier Registry</a>
           </li>
           <li class="nav-item">
-            <a class="nav-link" href="/rfqs">Draft RFQs</a>
+            <a class="nav-link" href="/rfqs">RFQs</a>
           </li>
           <li class="nav-item">
             <a class="nav-link" href="/requirements">Procurement Requirements</a>
           </li>
           <li class="nav-item">
-            <a class="nav-link" href="/quotations">Draft Quotations</a>
+            <a class="nav-link" href="/quotations">Quotations</a>
           </li>
           <li class="nav-item">
             <a class="nav-link" href="/supplier/login">Supplier Login</a>

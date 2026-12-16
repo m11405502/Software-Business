@@ -3,17 +3,22 @@
 <form method="POST" action="/rfqs" class="card p-4">
   <div class="mb-3">
     <label class="form-label">Source Requirement</label>
-    <select name="requirement_id" class="form-select" required>
+    <select id="sourceRequirement" name="requirement_id"
+            class="form-select" required>
       <option value="">-- Select Requirement --</option>
       {{#each requirements}}
-        <option value="{{this.requirement_id}}">#{{this.requirement_id}} - {{this.title}} ({{this.project_name}})</option>
+        <option value="{{this.requirement_id}}"
+                data-title="{{this.title}}">
+          #{{this.requirement_id}} - {{this.title}} ({{this.project_name}})
+        </option>
       {{/each}}
     </select>
   </div>
 
   <div class="mb-3">
     <label class="form-label">RFQ Title</label>
-    <input type="text" name="title" class="form-control" maxlength="255" required>
+    <input id="rfqTitle" type="text" name="title" class="form-control"
+           maxlength="255" required>
   </div>
 
   <div class="mb-3">
@@ -36,3 +41,25 @@
     <a href="/rfqs" class="btn btn-secondary">Cancel</a>
   </div>
 </form>
+
+<script>
+(() => {
+  const requirementSelect = document.getElementById('sourceRequirement');
+  const titleInput = document.getElementById('rfqTitle');
+  let lastDefaultTitle = '';
+
+  function updateDefaultTitle() {
+    const selectedOption = requirementSelect.selectedOptions[0];
+    const requirementTitle = selectedOption
+      ? selectedOption.dataset.title || ''
+      : '';
+    if (!titleInput.value || titleInput.value === lastDefaultTitle) {
+      titleInput.value = requirementTitle;
+    }
+    lastDefaultTitle = requirementTitle;
+  }
+
+  requirementSelect.addEventListener('change', updateDefaultTitle);
+  updateDefaultTitle();
+})();
+</script>

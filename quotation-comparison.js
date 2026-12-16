@@ -48,6 +48,13 @@ function deliveryStatus(proposedDate, neededBy) {
   return { code: 'LATE', label: 'Late' };
 }
 
+function formatComparisonMoney(value) {
+  const formatted = formatStoredMoney(String(value));
+  return formatted
+    ? formatted.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+    : null;
+}
+
 function groupQuotationRows(rows) {
   const quotations = new Map();
   const invalidRows = [];
@@ -240,7 +247,9 @@ function buildRfqComparison({ rfq, requiredItems, quotationRows }) {
         offeredQuantity: quantityText,
         unitCode: requirementItem.unitCode,
         unitPriceTwd: price.databaseValue,
+        displayUnitPriceTwd: formatComparisonMoney(price.databaseValue),
         subtotalTwd: storedSubtotal,
+        displaySubtotalTwd: formatComparisonMoney(storedSubtotal),
         quantityStatus: quantityStatus.code,
         quantityStatusLabel: quantityStatus.label,
         proposedDeliveryDate,
@@ -301,6 +310,7 @@ function buildRfqComparison({ rfq, requiredItems, quotationRows }) {
       quotationId: quotation.quotationId,
       supplierName: quotation.supplierName,
       actualTotalTwd: formatStoredMoney(String(quotation.totalAmountTwd)),
+      displayTotalTwd: formatComparisonMoney(quotation.totalAmountTwd),
       coverageLabel,
       quantityLabel,
       scopeKey,
@@ -322,14 +332,19 @@ function buildRfqComparison({ rfq, requiredItems, quotationRows }) {
     description: item.description,
     requiredQuantity: item.requiredQuantity,
     unitCode: item.unitCode,
-    offers: verifiedQuotations.map(quotation =>
-      quotation.offersByItem.get(item.id) || {
-        offered: false,
-        quantityStatusLabel: 'Not offered',
-        deliveryStatus: 'NOT_OFFERED',
-        deliveryStatusLabel: 'Not offered'
-      }
-    )
+    offers: verifiedQuotations.map(quotation => {
+      const offer = quotation.offersByItem.get(item.id);
+      return {
+        supplierName: quotation.supplierName,
+        quotationId: quotation.quotationId,
+        ...(offer || {
+          offered: false,
+          quantityStatusLabel: 'Not offered',
+          deliveryStatus: 'NOT_OFFERED',
+          deliveryStatusLabel: 'Not offered'
+        })
+      };
+    })
   }));
 
   return {
@@ -480,6 +495,7 @@ module.exports = {
   COMPARABLE_RFQ_STATUSES,
   authorizeRfqComparison,
   buildRfqComparison,
+  formatComparisonMoney,
   parseRequiredQuantity,
   readRfqComparison
 };

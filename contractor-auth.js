@@ -173,7 +173,9 @@ function createContractorAuth(db) {
       setSessionCookie(req, res, token);
       return res.redirect(
         303,
-        roleFlags.procurementOfficer ? '/contractor/dashboard' : '/quotations'
+        roleFlags.procurementOfficer
+          ? '/contractor/dashboard'
+          : '/project-manager/dashboard'
       );
     } catch (error) {
       console.error('Contractor login error:', error.code || error.name);

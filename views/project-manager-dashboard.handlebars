@@ -1,0 +1,132 @@
+<header class="d-flex flex-column flex-md-row justify-content-between align-items-md-end gap-3 mb-4">
+  <div>
+    <div class="landing-eyebrow text-success mb-2">Project Manager workspace</div>
+    <h1 class="h2 fw-bold mb-1">Project Manager Dashboard</h1>
+    <p class="text-secondary mb-0">
+      Review quotations, make procurement decisions, and evaluate supplier interactions.
+    </p>
+  </div>
+</header>
+
+<section class="card capability-card mb-4" aria-labelledby="company-identity-title">
+  <div class="card-body d-flex flex-column flex-md-row justify-content-between gap-3 p-4">
+    <div>
+      <h2 class="h5 fw-bold mb-1" id="company-identity-title">Company workspace</h2>
+      <p class="text-secondary mb-0">Authenticated company</p>
+    </div>
+    <div class="text-md-end">
+      <div class="small text-secondary">Company name</div>
+      <div class="dashboard-company-name fs-5">
+        {{#if company.company_name}}{{company.company_name}}{{else}}—{{/if}}
+      </div>
+    </div>
+    <div class="text-md-end">
+      <div class="small text-secondary">Role</div>
+      <div class="fs-5">Project Manager</div>
+    </div>
+  </div>
+</section>
+
+<section class="mb-5" aria-labelledby="dashboard-summary-title">
+  <div class="d-flex justify-content-between align-items-end mb-3">
+    <h2 class="h4 fw-bold mb-0" id="dashboard-summary-title">Summary</h2>
+    <span class="small text-secondary">Active assigned projects only</span>
+  </div>
+  <div class="row g-3">
+    <div class="col-12 col-sm-6 col-xl-3">
+      <article class="card capability-card h-100">
+        <div class="card-body p-4">
+          <div class="small text-secondary mb-2">Assigned Projects</div>
+          <div class="display-6 fw-bold text-primary">
+            {{#if summaryCounts.assignedProjects includeZero=true}}{{summaryCounts.assignedProjects}}{{else}}—{{/if}}
+          </div>
+        </div>
+      </article>
+    </div>
+    <div class="col-12 col-sm-6 col-xl-3">
+      <article class="card capability-card h-100">
+        <div class="card-body p-4">
+          <div class="small text-secondary mb-2">Quotations Pending Verification</div>
+          <div class="display-6 fw-bold text-primary">
+            {{#if summaryCounts.quotationsPendingVerification includeZero=true}}{{summaryCounts.quotationsPendingVerification}}{{else}}—{{/if}}
+          </div>
+        </div>
+      </article>
+    </div>
+    <div class="col-12 col-sm-6 col-xl-3">
+      <article class="card capability-card h-100">
+        <div class="card-body p-4">
+          <div class="small text-secondary mb-2">RFQs for Review</div>
+          <div class="display-6 fw-bold text-primary">
+            {{#if summaryCounts.rfqsForReview includeZero=true}}{{summaryCounts.rfqsForReview}}{{else}}—{{/if}}
+          </div>
+        </div>
+      </article>
+    </div>
+    <div class="col-12 col-sm-6 col-xl-3">
+      <article class="card capability-card h-100">
+        <div class="card-body p-4">
+          <div class="small text-secondary mb-2">Awarded RFQs</div>
+          <div class="display-6 fw-bold text-primary">
+            {{#if summaryCounts.awardedRfqs includeZero=true}}{{summaryCounts.awardedRfqs}}{{else}}—{{/if}}
+          </div>
+        </div>
+      </article>
+    </div>
+  </div>
+  <p class="small text-secondary mt-3 mb-0">
+    RFQs for Review includes SENT and CLOSED RFQs; only CLOSED RFQs are eligible for supplier award.
+  </p>
+</section>
+
+<section class="mb-5" aria-labelledby="pm-responsibilities-title">
+  <div class="mb-3">
+    <h2 class="h4 fw-bold mb-1" id="pm-responsibilities-title">Core Responsibilities</h2>
+    <p class="text-secondary mb-0">
+      Project Manager actions are limited to projects where you have an active assignment.
+    </p>
+  </div>
+  <div class="row g-3">
+    <div class="col-12 col-md-6 col-xl-3">
+      <article class="dashboard-workflow-step is-current h-100">
+        <h3 class="h6 fw-bold mb-2">Quotation Verification</h3>
+        <p class="small text-secondary mb-0">
+          Review submitted quotations and verify or reject pending responses.
+        </p>
+      </article>
+    </div>
+    <div class="col-12 col-md-6 col-xl-3">
+      <article class="dashboard-workflow-step is-current h-100">
+        <h3 class="h6 fw-bold mb-2">Quotation Comparison</h3>
+        <p class="small text-secondary mb-0">
+          Compare verified quotations for eligible SENT, CLOSED, and historical AWARDED RFQs.
+        </p>
+      </article>
+    </div>
+    <div class="col-12 col-md-6 col-xl-3">
+      <article class="dashboard-workflow-step is-current h-100">
+        <h3 class="h6 fw-bold mb-2">Supplier Award</h3>
+        <p class="small text-secondary mb-0">
+          Award an eligible verified quotation after its RFQ is CLOSED.
+        </p>
+      </article>
+    </div>
+    <div class="col-12 col-md-6 col-xl-3">
+      <article class="dashboard-workflow-step is-current h-100">
+        <h3 class="h6 fw-bold mb-2">Procurement Interaction Evaluation</h3>
+        <p class="small text-secondary mb-0">
+          Evaluate supplier responsiveness, quotation quality, and communication after an award.
+        </p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section aria-labelledby="pm-quick-access-title">
+  <h2 class="h4 fw-bold mb-3" id="pm-quick-access-title">Quick Access</h2>
+  <div class="row g-3">
+    <div class="col-12 col-sm-6 col-lg-3">
+      <a class="btn btn-outline-primary btn-lg w-100 h-100" href="/quotations">Quotations</a>
+    </div>
+  </div>
+</section>

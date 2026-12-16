@@ -20,6 +20,23 @@ const comparison = {
   verifiedQuotationCount: 1,
   hasQuotations: true,
   comparisonIssues: [],
+  quotations: [{
+    quotationId: '12',
+    supplierName: 'Supplier 71',
+    actualTotalTwd: '40.00',
+    displayTotalTwd: '40.00',
+    coverageLabel: 'Complete item coverage',
+    quantityLabel: 'Required quantities met',
+    scopeLabel: 'Offer scope 1'
+  }, {
+    quotationId: '13',
+    supplierName: 'Supplier 72',
+    actualTotalTwd: '45.00',
+    displayTotalTwd: '45.00',
+    coverageLabel: 'Complete item coverage',
+    quantityLabel: 'Required quantities met',
+    scopeLabel: 'Offer scope 1'
+  }],
   matrixItems: []
 };
 
@@ -31,6 +48,7 @@ test('PM comparison includes an accessible explicit single-supplier confirmation
       quotationId: '12',
       supplierName: 'Supplier 71',
       actualTotalTwd: '40.00',
+      displayTotalTwd: '40.00',
       hasDeliveryDelay: true
     }]
   });
@@ -50,7 +68,8 @@ test('non-PM and awarded RFQ views do not render award controls', () => {
     awardCandidates: [{
       quotationId: '12',
       supplierName: 'Supplier 71',
-      actualTotalTwd: '40.00'
+      actualTotalTwd: '40.00',
+      displayTotalTwd: '40.00'
     }]
   });
   assert.doesNotMatch(ordinaryHtml, /confirm_award|Confirm supplier award/);
@@ -61,6 +80,11 @@ test('non-PM and awarded RFQ views do not render award controls', () => {
       rfq: { ...comparison.rfq, status: 'AWARDED' },
       is_historical: true
     },
+    quotationSummaries: comparison.quotations.map(quotation => ({
+      ...quotation,
+      isAwarded: quotation.quotationId === '12'
+    })),
+    awardQuotationIncluded: true,
     canAward: false,
     awardCandidates: [],
     award: {
@@ -73,5 +97,8 @@ test('non-PM and awarded RFQ views do not render award controls', () => {
   });
   assert.match(awardedHtml, /Recorded supplier award/);
   assert.match(awardedHtml, /Supplier 71/);
+  assert.match(awardedHtml, /Recorded award result/);
+  assert.match(awardedHtml, /<span class="badge text-bg-success">Awarded<\/span>/);
+  assert.match(awardedHtml, /<span class="badge text-bg-secondary">Not awarded<\/span>/);
   assert.doesNotMatch(awardedHtml, /confirm_award|Confirm supplier award/);
 });

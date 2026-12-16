@@ -50,10 +50,20 @@ test('only authorized PM view data renders verification controls', () => {
     is_pending_pm: true
   };
   const ordinaryView = renderView('quotations.handlebars', {
-    quotations: [{ ...quotation, can_verify: false }]
+    quotationGroups: [{
+      rfq_id: 44,
+      rfq_title: 'RFQ',
+      show_comparison_link: false,
+      quotations: [{ ...quotation, can_verify: false }]
+    }]
   });
   const pmView = renderView('quotations.handlebars', {
-    quotations: [{ ...quotation, can_verify: true }]
+    quotationGroups: [{
+      rfq_id: 44,
+      rfq_title: 'RFQ',
+      show_comparison_link: false,
+      quotations: [{ ...quotation, can_verify: true }]
+    }]
   });
 
   assert.doesNotMatch(ordinaryView, /name="decision"/);
